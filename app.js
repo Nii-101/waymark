@@ -1746,6 +1746,21 @@
     if (!r && state.geo === 'unsupported') return stateView({
       glyph: 'pin', title: 'This browser can’t share location', body: 'You can still plan routes and export them.',
     });
+    // Before the start there is nothing to measure, so the panel says what you are about to do instead of showing zeros.
+    if (!r) {
+      const f = state.follow, S = SPORTS[state.sport], best = f && bestOf(effortsOf(f.id, state.sport));
+      return `
+      ${sportSeg()}
+      <div class="ready">
+        <p class="ready-kicker">${f ? 'Following' : 'No route'}</p>
+        <h2 class="ready-title">${f ? esc(f.name) : `Free ${S.noun}`}</h2>
+        <p class="muted">${f ? `${distText(f.distance)}${best ? ` · Your best ${fmtDur(best.duration)}` : ''}` : 'Distance and climb are measured as you go.'}</p>
+        <p class="foot center ${state.geo !== 'ready' ? 'finding' : ''}" id="gpsLine" ${gpsQuiet() ? 'hidden' : ''}>${gpsText()}</p>
+        <button class="link" data-act="${f ? 'unfollow' : 'goPlan'}">${f ? 'Remove route' : 'Pick a route'}</button>
+      </div>
+      <p class="foot center ready-note">Keep the screen on while you’re out. Use Lock screen for your pocket.</p>
+      <div class="actions"><button class="btn btn-primary" data-act="start">${S.start}</button></div>`;
+    }
     const sec = r ? elapsedMs(r) / 1000 : 0;
     const following = state.follow && !r ? `
       <div class="following"><p class="muted">Following ${esc(state.follow.name)}, ${distText(state.follow.distance)}</p>
@@ -1887,7 +1902,7 @@
           <div class="about-text">
             <b>Waymark</b>
             <span role="status">${status}</span>
-            <span class="about-version">${v ? `<span>Version ${v.when ? versionFmt.format(v.when) : 'installed'}</span> <span>· ${v.id}</span>` : skel('150px', 12)}</span>
+            <span class="about-version">${v ? `<span>Version ${v.id}</span>${v.when ? ` <span>${versionFmt.format(v.when)}</span>` : ''}` : skel('150px', 12)}</span>
           </div>
           ${ready || update.status === 'checking' ? '' : '<button class="link about-check" data-act="checkUpdate">Check</button>'}
         </div>
