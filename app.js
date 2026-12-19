@@ -379,7 +379,7 @@
       const d = dist(pts[i - 1], pts[i]);
       while (d > 0 && acc + d >= next) {
         const f = (next - acc) / d, a = pts[i - 1], b = pts[i];
-        group.marker([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], `<span class="mark">${n}</span>`, { size: [22, 22] });
+        group.marker([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], `<span class="mark dist">${n}<i>${unit().label}</i></span>`); // a small distance tag, so it can't be mistaken for a point or a token
         n++; next += step;
       }
       acc += d;

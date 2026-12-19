@@ -1274,3 +1274,9 @@ body.heading-up #map { transition: none; }
   .plan-tools, .resize-row { min-height: 48px; margin-top: 4px; }
   .resize-row { padding: 2px 4px; }
 }
+
+/* ---------- Distance markers along a route: small tags ("1 km"), not circles ---------- */
+.pin > .mark.dist { display: block; width: auto; height: auto; padding: 1px 6px 1px 7px; border: 0; border-radius: 6px; background: #0D0D0F; color: #fff;
+  font: 600 11px/16px var(--font); letter-spacing: .1px; white-space: nowrap; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, .9); }
+.mark.dist i { margin-left: 2px; font-style: normal; font-weight: 500; opacity: .72; }
+.mark.dist i { margin-left: 3px; }
