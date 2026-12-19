@@ -1661,10 +1661,88 @@
       <div class="hist-list">${items.length ? `<ul class="list">${rows}</ul>` : empty}</div>`;
   }
 
+  /* ---------- Updates ----------
+     The app can't see a new release unless it looks. It takes a fingerprint of its own files when it
+     starts, then looks again whenever you come back to it, when a connection returns, and every half
+     hour. A different fingerprint means a newer version is on the server (the look itself also saves
+     that version for offline). Nothing reloads by itself: you get a notice, a dot on Settings, and a
+     Reload button, and none of it interrupts a run. */
+  const APP_FILES = ['index.html', 'app.js', 'styles.css', 'sw.js'];
+  const update = { mine: null, latest: null, status: 'checking', checkedAt: 0, told: false };
+  async function fingerprint() {
+    const parts = await Promise.all(APP_FILES.map(async f => {
+      const res = await fetch(f, { cache: 'no-cache' });
+      if (!res.ok) throw new Error('unreachable');
+      return { text: await res.text(), when: Date.parse(res.headers.get('last-modified')) || 0 };
+    }));
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.map(p => p.text).join('\n')));
+    return { id: [...new Uint8Array(hash)].slice(0, 3).map(b => b.toString(16).padStart(2, '0')).join(''), when: Math.max(...parts.map(p => p.when)) };
+  }
+  const busyWithRun = () => !!state.run || !$('#finish').hidden || !$('#pocket').hidden;
+  function updateChanged() {
+    $('.tab[data-tab="settings"]').classList.toggle('has-update', update.status === 'ready');
+    $('.tab[data-tab="settings"]').setAttribute('aria-label', update.status === 'ready' ? 'Settings, update ready' : 'Settings');
+    if (state.tab === 'settings') render(); // the block moves to the top of Settings when an update is waiting
+    if (update.status === 'ready' && !update.told && !busyWithRun()) {
+      update.told = true;
+      toast('Update ready', { label: 'Reload', fn: reloadApp });
+    }
+  }
+  async function checkForUpdate(manual) {
+    if (!navigator.onLine) { update.status = update.status === 'ready' ? 'ready' : 'offline'; return updateChanged(); }
+    if (manual) { update.status = 'checking'; updateChanged(); }
+    const began = Date.now();
+    try {
+      const seen = await fingerprint();
+      if (!update.mine) update.mine = seen;                 // first look: this is the version that is running
+      update.latest = seen; update.checkedAt = Date.now();
+      update.status = seen.id !== update.mine.id ? 'ready' : 'current';
+    } catch { update.status = update.status === 'ready' ? 'ready' : 'offline'; }
+    if (manual) await new Promise(done => setTimeout(done, Math.max(0, 600 - (Date.now() - began)))); // let "Checking…" be seen
+    updateChanged();
+  }
+  function reloadApp() {
+    if (state.run) return toast('Finish your run first, then reload.');
+    location.reload();
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - update.checkedAt > 5 * 60000) checkForUpdate(); });
+  window.addEventListener('online', () => checkForUpdate());
+  setInterval(() => { if (!document.hidden) checkForUpdate(); }, 30 * 60000);
+
+  const MARK = '<svg viewBox="0 0 120 120" aria-hidden="true"><defs><linearGradient id="aboutGrad" gradientUnits="userSpaceOnUse" x1="36" y1="86" x2="84" y2="34"><stop offset="0" stop-color="#F5B301"/><stop offset="1" stop-color="#FF5A2E"/></linearGradient></defs><path d="M36 86h31a13 13 0 0 0 0-26H53a13 13 0 0 1 0-26h31"/><circle cx="36" cy="86" r="8"/><circle cx="84" cy="34" r="8"/></svg>';
+  const versionFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  /** Which version this is, whether a newer one is waiting, and the button to take it. */
+  function aboutBlock() {
+    const v = update.mine, ready = update.status === 'ready';
+    const status = {
+      checking: `<span class="about-status">${skel('92px', 14)}</span>`,
+      current: '<span class="about-status ok"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.500 4.500 4.500L19 7.500"/></svg>Up to date</span>',
+      ready: '<span class="about-status new"><i></i>Update ready</span>',
+      offline: '<span class="about-status">Offline, using the saved copy</span>',
+    }[update.status];
+    return `
+      <div class="about ${ready ? 'is-ready' : ''}" id="about">
+        <div class="about-main">
+          <span class="about-tile">${MARK}</span>
+          <div class="about-text">
+            <b>Waymark</b>
+            <span role="status">${status}</span>
+            <span class="about-version">${v ? `<span>Version ${v.when ? versionFmt.format(v.when) : 'installed'}</span> <span>· ${v.id}</span>` : skel('150px', 12)}</span>
+          </div>
+          ${ready || update.status === 'checking' ? '' : '<button class="link about-check" data-act="checkUpdate">Check</button>'}
+        </div>
+        ${ready ? `<div class="about-new">
+          <button class="btn btn-primary" data-act="reloadApp">Reload to update</button>
+          <p class="foot">Takes a moment. Your runs, routes and settings are kept.</p>
+        </div>` : ''}
+      </div>`;
+  }
+
   function viewSettings() {
     const toggle = (label, key, on) => `<label class="row"><span>${label}</span><input class="switch" type="checkbox" role="switch" data-change="${key}" ${on ? 'checked' : ''}></label>`;
     return `
       <h2 class="title">Settings</h2>
+      ${update.status === 'ready' ? aboutBlock() : ''}
       <div class="settings">
         <div class="row"><span>Distance units</span>
           <div class="seg seg-small" role="group" aria-label="Distance units">
@@ -1679,6 +1757,7 @@
         ${toggle('Spoken turn cues', 'voice', state.voiceOn)}
         ${toggle('Checkpoint tokens', 'tokens', state.tokensOn)}
       </div>
+      ${update.status === 'ready' ? '' : aboutBlock()}
       <p class="foot">Runs, rides and routes are kept on this device only. Clearing this site’s data in your browser removes them, so export anything you want to keep.</p>`;
   }
   function viewDetail() {
@@ -1892,12 +1971,14 @@
     },
     sharePoster,
     shareRun() { const run = currentDetail(), runs = effortsOf(run.routeId); celebrate(run, runs.length > 1 && bestOf(runs) === run, true); },
+    checkUpdate: () => checkForUpdate(true), reloadApp,
     closeFinish() {
       stopDictation();
       if (levelUp) return showLevelUp(); // the poster is followed by the level-up moment when one was earned
       stopDictation();
       poster = null; $('#finish').hidden = true; $('#finish').innerHTML = ''; $('.sheet').inert = $('.mapwrap').inert = false;
       render(); // the activity underneath picks up the log that was just filled in
+      updateChanged(); // and an update notice held back during the run can show now
     },
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
@@ -2036,6 +2117,7 @@
     schedulePlanElev();
     restoreRun();
     endLaunch();
+    checkForUpdate();
     // Show where you are straight away if this site already has permission; otherwise wait to be asked.
     try { if ((await navigator.permissions.query({ name: 'geolocation' })).state === 'granted') startGeo(); } catch { /* not supported */ }
   })();
