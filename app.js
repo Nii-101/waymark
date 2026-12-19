@@ -952,20 +952,19 @@
     const num = '"Barlow Condensed", "Barlow", sans-serif', txt = '"Barlow", sans-serif', pad = 84;
     text('WAYMARK', pad, 122, `600 34px ${txt}`, '#FFFFFF', 'left', '10px');
     text(fmtDay(run.started).toUpperCase(), W - pad, 122, `500 30px ${txt}`, '#A1A1A8', 'right', '4px');
-    if (o.newBest) {
-      c.font = `600 34px ${txt}`; c.letterSpacing = '4px';
-      const bw = c.measureText('NEW BEST').width + 56;
-      c.fillStyle = '#F5B301'; c.beginPath(); c.roundRect(pad, 790, bw, 62, 31); c.fill();
-      text('NEW BEST', pad + 28, 833, `600 34px ${txt}`, '#111113', 'left', '4px');
-    } else if (run.routeName) text(run.routeName.toUpperCase().slice(0, 28), pad, 833, `600 32px ${txt}`, '#A1A1A8', 'left', '4px');
+    if (run.routeName) text(run.routeName.replace(/\u00A0/g, ' ').toUpperCase().slice(0, 26), pad, 833, `600 32px ${txt}`, '#A1A1A8', 'left', '4px');
+    if (o.newBest) { // a gold band along the bottom edge, like a medal ribbon
+      c.fillStyle = '#F5B301'; c.fillRect(0, 1278, W, H - 1278);
+      text('NEW BEST ON THIS ROUTE', W / 2, 1326, `600 32px ${txt}`, '#111113', 'center', '7px');
+    }
     if (run.tokens) text(`${run.tokens.got}/${run.tokens.of} TOKENS  ·  ${run.tokens.score || 0} PTS`, W - pad, 833, `600 32px ${txt}`, '#F5B301', 'right', '3px');
-    const dw = text(fmtDist(run.distance), pad - 8, 1140, `italic 700 300px ${num}`, '#FFFFFF');
-    text(unit().label.toUpperCase(), pad + dw + 22, 1140, `600 72px ${txt}`, '#FF7A50', 'left', '2px');
+    const dw = text(fmtDist(run.distance), pad - 8, 1086, `italic 700 290px ${num}`, '#FFFFFF');
+    text(unit().label.toUpperCase(), pad + dw + 22, 1086, `600 72px ${txt}`, '#FF7A50', 'left', '2px');
     const third = run.elev ? ['CLIMB', fmtElev(run.elev.gain)] : effort(run).rests.length ? ['RESTED', fmtDur(effort(run).rested / 1000)] : ['RESTS', 'None'];
     [['TIME', fmtDur(run.duration)], ['PACE', fmtPace(run.duration / run.distance)], third].forEach(([label, value], i) => {
       const x = pad + i * 330;
-      text(value.replace(/ /g, ' '), x, 1252, `italic 600 82px ${num}`, '#FFFFFF');
-      text(label, x, 1298, `600 26px ${txt}`, '#A1A1A8', 'left', '5px');
+      text(value.replace(/ /g, ' '), x, 1190, `italic 600 82px ${num}`, '#FFFFFF');
+      text(label, x, 1234, `600 26px ${txt}`, '#A1A1A8', 'left', '5px');
     });
     c.letterSpacing = '0px';
   }
