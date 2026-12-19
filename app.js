@@ -84,12 +84,14 @@
   /* ---------- Theme ---------- */
   const darkMq = matchMedia('(prefers-color-scheme: dark)');
   const isDark = () => state.theme === 'dark' || (state.theme === 'auto' && darkMq.matches);
+  let restyleMap = () => {}; // set once the map exists
   function applyTheme() {
     document.documentElement.dataset.theme = isDark() ? 'dark' : 'light';
     $('meta[name="theme-color"]').content = isDark() ? '#1C1C1E' : '#ffffff';
+    restyleMap();
   }
   applyTheme();
-  darkMq.addEventListener('change', () => { applyTheme(); showTab(); }); // lines on the map change colour too
+  darkMq.addEventListener('change', () => { applyTheme(); render(); });
 
   /* ---------- Geometry and formatting ---------- */
   const rad = d => d * Math.PI / 180;
@@ -247,48 +249,124 @@
       ${e ? profileSvg(e) : noLookup ? '' : `<div class="profile-wrap" aria-label="Loading elevation">${skel('100%', 64, 'skel-block')}<div class="skel-caption">${skel('64px', 14)}${skel('64px', 14)}</div></div>`}`;
   }
 
-  /* ---------- Map ---------- */
-  const startView = store.get('view', { c: [25, 0], z: 2 });
-  const map = L.map('map', { zoomControl: false, attributionControl: false }).setView(startView.c, startView.z);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, crossOrigin: true,
-    attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
-  }).on('load', () => $('.mapwrap').classList.remove('map-loading')).addTo(map);
-  if (matchMedia('(min-width: 900px)').matches) L.control.zoom({ position: 'topright' }).addTo(map);
-  map.on('moveend', () => { const c = map.getCenter(); store.set('view', { c: [c.lat, c.lng], z: map.getZoom() }); });
-  new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($('#map'));
+  /* ---------- Map ----------
+     A vector map (MapLibre) in Waymark's own style (mapstyle.js). The app keeps points as [lat, lng];
+     the map wants [lng, lat], so everything crosses through ll2(). Routes and dots live in the map's
+     own style as data, which is why they survive a theme change; anything with a face (tokens, your
+     position, distance markers, draggable points) is an HTML marker. */
+  const ll2 = p => [p[1], p[0]];
+  const pair = p => [p[0], p[1]];
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const wrapEl = $('.mapwrap');
+  const phone = matchMedia('(max-width: 899px)');
+  const fc = features => ({ type: 'FeatureCollection', features });
+  // The last view is remembered. (An older version stored zoom on a different scale, one level higher.)
+  const oldView = store.get('view', null);
+  const startView = store.get('view2', null) || (oldView ? { c: oldView.c, z: oldView.z - 1 } : { c: [25, 0], z: 1 });
 
-  const layers = { plan: L.layerGroup(), run: L.layerGroup(), history: L.layerGroup() };
-  const meLayer = L.layerGroup().addTo(map);
+  /** A set of drawings that belong to one tab: lines and dots as map data, plus HTML markers. */
+  class Group {
+    constructor(name, shown = false) { this.name = name; this.shown = shown; this.lines = []; this.dots = []; this.markers = []; this.queued = false; }
+    clear() { this.lines = []; this.dots = []; for (const m of this.markers) m.remove(); this.markers = []; this.sync(); }
+    clearLayers() { this.clear(); }
+    line(pts, kind) {
+      const h = { kind, coords: pts.map(ll2), upTo: null, group: this, addLatLng: p => { h.coords.push(ll2(p)); this.sync(); } };
+      this.lines.push(h); this.sync();
+      return h;
+    }
+    dot(ll, style) { this.dots.push({ at: ll2(ll), ...style }); this.sync(); }
+    marker(ll, html, o = {}) {
+      const el = document.createElement('div');
+      el.className = `pin ${o.className || ''}`; el.innerHTML = html;
+      if (o.size) { el.style.width = `${o.size[0]}px`; el.style.height = `${o.size[1]}px`; }
+      if (!o.draggable) el.style.pointerEvents = 'none';   // taps go through to the map
+      const m = new maplibregl.Marker({ element: el, draggable: !!o.draggable }).setLngLat(ll2(ll));
+      if (o.z != null) el.style.zIndex = o.z;
+      if (this.shown) m.addTo(map);
+      this.markers.push(m);
+      return m;
+    }
+    show(on) { if (on === this.shown) return; this.shown = on; for (const m of this.markers) on ? m.addTo(map) : m.remove(); this.sync(); }
+    /** What this group puts in the map's data right now (nothing while its tab is hidden). */
+    entries() {
+      const lines = this.shown ? this.lines.filter(h => h.coords.length > 1).map(h => ({ type: 'Feature', properties: { kind: h.kind }, geometry: { type: 'LineString', coordinates: h.upTo ? h.coords.slice(0, h.upTo) : h.coords } })) : [];
+      const dots = this.shown ? this.dots.map(d => ({ type: 'Feature', properties: { r: d.r, c: d.c, s: d.s, sw: d.sw }, geometry: { type: 'Point', coordinates: d.at } })) : [];
+      return [[`${this.name}-lines`, fc(lines)], [`${this.name}-dots`, fc(dots)]];
+    }
+    push() { for (const [id, data] of this.entries()) map.getSource(id)?.setData(data); }
+    sync() { if (this.queued) return; this.queued = true; queueMicrotask(() => { this.queued = false; this.push(); }); } // many changes, one redraw
+  }
+  const layers = { plan: new Group('plan'), run: new Group('run'), history: new Group('history') };
+  const waitLayer = new Group('wait', true); // a tapped point while its path is being found
+
+  // You: a dot with a wedge showing the way you're moving, and a soft disc for how sure the GPS is.
+  const meEl = Object.assign(document.createElement('div'), { className: 'me', innerHTML: '<i hidden></i><b></b>' });
+  let meAt = null, meOnMap = false, meRaf = 0;
+  const meData = () => fc(meAt && state.me ? [{ type: 'Feature', properties: { k: state.me.acc / (78271.517 * Math.cos(rad(meAt[0]))) }, geometry: { type: 'Point', coordinates: ll2(meAt) } }] : []);
+
+  const map = new maplibregl.Map({
+    container: 'map', style: waymarkStyle(isDark()), center: ll2(startView.c), zoom: startView.z,
+    attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, fadeDuration: 150,
+  });
+  map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation();   // the map only turns for heading-up
+  map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
+  if (!phone.matches) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+  const meMarker = new maplibregl.Marker({ element: meEl, rotationAlignment: 'map' });
+  const allData = () => ({ ...Object.fromEntries([...Object.values(layers), waitLayer].flatMap(g => g.entries())), me: meData() });
+  restyleMap = () => map.setStyle(waymarkStyle(isDark(), allData()));
+  // The credit starts as a small (i) so it never covers the map buttons; tapping it shows the full line.
+  const tuckCredit = () => { const c = $('.maplibregl-ctrl-attrib'); if (c) { c.classList.remove('maplibregl-compact-show'); c.removeAttribute('open'); } };
+  map.once('idle', tuckCredit); setTimeout(tuckCredit, 0);
+  map.on('load', () => { $('.mapwrap').classList.remove('map-loading'); for (const g of [...Object.values(layers), waitLayer]) g.push(); pushMe(); });
+  map.on('moveend', () => { const c = map.getCenter(); store.set('view2', { c: [c.lat, c.lng], z: map.getZoom() }); });
+  map.on('error', e => console.error('Map:', e.error?.message || e.error || e));
   let followMe = false;
-  map.on('dragstart', () => { followMe = false; layoutMap(); }); // dragging hands the map back to you, north up
+  map.on('dragstart', () => { followMe = false; }); // dragging hands the map back to you; it stays as it is until you tap locate
 
-  const pair = p => [p[0], p[1]]; // run points carry time too; Leaflet wants bare [lat, lng]
+  function pushMe() {
+    if (!meAt) return;
+    meMarker.setLngLat(ll2(meAt));
+    if (!meOnMap) { meMarker.addTo(map); meOnMap = true; }
+    map.getSource('me')?.setData(meData());
+  }
+  /** Glide your dot from the last fix to this one, so it travels instead of hopping. */
+  function moveMe(ll) {
+    cancelAnimationFrame(meRaf);
+    if (!meAt || calm() || dist(meAt, ll) > 300) { meAt = ll; return pushMe(); }
+    const from = meAt, began = performance.now();
+    const step = now => {
+      const t = Math.min(1, (now - began) / 950);
+      meAt = [from[0] + (ll[0] - from[0]) * t, from[1] + (ll[1] - from[1]) * t];
+      pushMe();
+      if (t < 1) meRaf = requestAnimationFrame(step);
+    };
+    meRaf = requestAnimationFrame(step);
+  }
+
+  /** A route line. "under" is a route shown beneath your own line; anything else is your line, gold to orange. */
   function drawLine(group, pts, o = {}) {
     if (pts.length < 2) return [];
-    pts = pts.map(pair);
-    // Every line is solid with a casing of the opposite tone, so it reads on any map colour in either theme.
-    // "under" is a route shown beneath your own line: black (light theme) or white (dark theme).
-    const dark = isDark(), under = o.under;
-    const casing = L.polyline(pts, { color: under && dark ? '#000' : '#fff', weight: under ? 9 : 11, opacity: 1, interactive: false }).addTo(group);
-    const line = L.polyline(pts, { color: under ? (dark ? '#fff' : INK) : (dark ? '#FF5A2E' : ACCENT), weight: under ? 4 : 6, interactive: false }).addTo(group);
-    return [casing, line];
+    return [group.line(pts, o.dash ? 'dash' : o.under ? 'under' : 'route')];
   }
   /** Make freshly drawn lines sweep in from their start. */
   function drawIn(lines) {
-    for (const l of lines) {
-      const path = l._path; if (!path) continue;
-      path.setAttribute('pathLength', '1'); path.classList.add('draw');
-      setTimeout(() => { path.classList.remove('draw'); path.removeAttribute('pathLength'); }, 1100);
-    }
+    if (calm() || !lines.length) return lines;
+    const began = performance.now();
+    for (const h of lines) h.upTo = 2;
+    const step = now => {
+      const t = Math.min(1, (now - began) / 850), eased = 1 - (1 - t) ** 3;
+      for (const h of lines) { h.upTo = t < 1 ? Math.max(2, Math.ceil(h.coords.length * eased)) : null; h.group.sync(); }
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+    return lines;
   }
   function dot(group, ll, kind) {
-    const styles = {
-      start: { radius: 7, color: '#fff', weight: 3, fillColor: INK, fillOpacity: 1 },
-      end: { radius: 7, color: ACCENT, weight: 4, fillColor: '#fff', fillOpacity: 1 },
-      mid: { radius: 4, color: INK, weight: 2, fillColor: '#fff', fillOpacity: 1 },
-    };
-    L.circleMarker(pair(ll), { ...styles[kind], interactive: false }).addTo(group);
+    group.dot(ll, {
+      start: { r: 7, c: INK, s: '#fff', sw: 3 },
+      end: { r: 7, c: '#fff', s: ACCENT, sw: 4 },
+      mid: { r: 4, c: '#fff', s: INK, sw: 2 },
+    }[kind]);
   }
   function unitMarks(group, pts) {
     const step = unit().m;
@@ -297,22 +375,11 @@
       const d = dist(pts[i - 1], pts[i]);
       while (d > 0 && acc + d >= next) {
         const f = (next - acc) / d, a = pts[i - 1], b = pts[i];
-        L.marker([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], {
-          icon: L.divIcon({ className: 'pin', html: `<span class="mark">${n}</span>`, iconSize: [22, 22] }), interactive: false, keyboard: false,
-        }).addTo(group);
+        group.marker([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], `<span class="mark">${n}</span>`, { size: [22, 22] });
         n++; next += step;
       }
       acc += d;
     }
-  }
-  function fitTo(pts) {
-    if (!pts.length) return;
-    pts = pts.map(pair);
-    requestAnimationFrame(() => {
-      map.invalidateSize({ pan: false });
-      if (pts.length === 1) { map.setView(pts[0], Math.max(map.getZoom(), 15), { animate: false }); map.panTo(viewCentre(pts[0])); }
-      else map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [48, 64], paddingBottomRight: [48, coveredBy() + 72], maxZoom: 17 }); // clear of the panel and the chips above it
-    });
   }
   const segments = points => {
     const out = [];
@@ -320,15 +387,14 @@
     return out.filter(Boolean);
   };
 
-  /* ---------- Heading-up map ---------- */
+  /* ---------- Camera: the panel, heading-up ---------- */
   const bearingTo = (a, b) => {
     const y = Math.sin(rad(b[1] - a[1])) * Math.cos(rad(b[0]));
     const x = Math.cos(rad(a[0])) * Math.sin(rad(b[0])) - Math.sin(rad(a[0])) * Math.cos(rad(b[0])) * Math.cos(rad(b[1] - a[1]));
     return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
   };
   const turnBetween = (from, to) => ((to - from + 540) % 360) - 180; // signed change of direction, -180..180
-  const wrapEl = $('.mapwrap'), mapEl = $('#map');
-  let heading = null, headAnchor = null, mapRot = 0, mapBig = false;
+  let heading = null, headAnchor = null;
 
   /** The way you're moving: the phone's GPS course when it has one, else the line from where you were 10 m ago. */
   function updateHeading(pos, ll) {
@@ -339,41 +405,48 @@
     if (h != null) heading = heading == null ? h : (heading + turnBetween(heading, h) * 0.6 + 360) % 360;
   }
   const rotating = () => state.headingUp && state.tab === 'run' && heading != null && followMe;
-  /**
-   * Heading-up is done by turning the whole map element. To keep the corners covered while it turns,
-   * the element becomes a square as wide as the visible area's diagonal, centred on it.
-   */
-  function layoutMap() {
-    const on = rotating();
-    if (on !== mapBig) {
-      const centre = map.getCenter(), w = wrapEl.clientWidth, h = wrapEl.clientHeight, side = Math.ceil(Math.hypot(w, h));
-      Object.assign(mapEl.style, on
-        ? { inset: 'auto', width: `${side}px`, height: `${side}px`, left: `${(w - side) / 2}px`, top: `${(h - side) / 2}px` }
-        : { inset: '', width: '', height: '', left: '', top: '' });
-      mapBig = on;
-      document.body.classList.toggle('heading-up', on);
-      map.invalidateSize({ pan: false });
-      map.setView(centre, map.getZoom(), { animate: false });
-    }
-    const want = on ? (360 - heading) % 360 : 0;
-    mapRot += turnBetween(((mapRot % 360) + 360) % 360, want); // always turn the short way round
-    mapEl.style.transform = mapRot % 360 ? `rotate(${mapRot}deg)` : '';
-    mapEl.style.setProperty('--unrot', `${-mapRot}deg`);         // labels on the map stay upright
-    const btn = $('#compass'); if (btn) btn.setAttribute('aria-pressed', state.headingUp);
-  }
-  new ResizeObserver(() => { if (mapBig) { mapBig = false; layoutMap(); } }).observe(wrapEl);
-  /* On a phone the map fills the screen and the panel slides over it, so the map never has to resize.
-     Anything centred or fitted has to aim for the part of the map the panel leaves visible. */
-  const phone = matchMedia('(max-width: 899px)');
+
+  /* On a phone the panel covers the bottom of the map. The map is told about it as padding, so "centre"
+     means the middle of what you can see; in heading-up there is extra padding on top, which puts you
+     below the middle with more of what's ahead in view. */
   let sheetTarget = 0; // the panel's height once any resize animation has finished
   const coveredBy = () => phone.matches ? (sheetTarget || $('.sheet').offsetHeight) : 0;
-  /** Where the map's centre must be for `ll` to sit mid-way up the visible map (lower down in heading-up). */
-  function viewCentre(ll) {
-    const H = wrapEl.clientHeight, on = rotating();
-    const dy = (H - coveredBy()) * (on ? 0.68 : 0.5) - H / 2, h = on ? rad(heading) : 0;
-    if (Math.abs(dy) < 2) return ll;
-    return map.unproject(map.project(ll).add([Math.sin(h) * dy, -Math.cos(h) * dy]));
+  function padding() {
+    const covered = coveredBy();
+    return { top: rotating() ? Math.round((wrapEl.clientHeight - covered) * 0.36) : 0, bottom: covered, left: 0, right: 0 };
   }
+  /** Which way is up: your heading in heading-up, north otherwise. A map you dragged mid-run keeps its angle. */
+  const bearingWanted = () => rotating() ? heading : state.headingUp && state.tab === 'run' && state.run && heading != null ? map.getBearing() : 0;
+  /** Move the camera, always with the right padding and bearing for the moment. */
+  function camera(extra = {}, duration = 460) {
+    map.easeTo({ padding: padding(), bearing: bearingWanted(), duration: calm() ? 0 : duration, ...extra });
+  }
+  let cameraKey = '';
+  /** Re-apply padding and bearing when the panel or the mode changed (and only then, so it never fights a gesture). */
+  function layoutMap() {
+    document.body.classList.toggle('heading-up', rotating());
+    $('#compass')?.setAttribute('aria-pressed', state.headingUp);
+    const key = JSON.stringify([padding(), rotating() ? Math.round(heading / 3) : Math.round(bearingWanted())]);
+    if (key === cameraKey) return;
+    cameraKey = key;
+    camera();
+  }
+  /** Go to a point, zooming in to at least `zoom` if given. */
+  function goTo(ll, zoom, duration = 600) {
+    camera({ center: ll2(ll), ...(zoom ? { zoom: Math.max(map.getZoom(), zoom) } : {}) }, duration);
+  }
+  function fitTo(pts) {
+    if (!pts.length) return;
+    if (pts.length === 1) return goTo(pts[0], 14);
+    const box = new maplibregl.LngLatBounds();
+    for (const p of pts) box.extend(ll2(p));
+    // The map already knows the panel covers its bottom (its padding); this adds room for the top buttons
+    // and the chips above the panel. The padding is set first so the fit is measured against it.
+    map.setPadding(padding());
+    map.fitBounds(box, { padding: { top: 84, bottom: 84, left: 44, right: 44 }, maxZoom: 16, bearing: 0, duration: calm() ? 0 : 650 });
+    cameraKey = JSON.stringify([padding(), 0]);
+  }
+  const inView = ll => map.getBounds().contains(ll2(ll));
 
   /* ---------- Turn cues ---------- */
   let guide = null;
@@ -489,24 +562,20 @@
     if (state.geo !== 'ready') state.geo = 'finding';
     watchId = navigator.geolocation.watchPosition(onFix, onGeoError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
   }
-  let meMarker = null, meCircle = null, meRot = 0;
   function onFix(pos) {
     const first = !state.me;
     state.me = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy };
     state.geo = 'ready';
     const ll = [state.me.lat, state.me.lng];
     updateHeading(pos, ll);
-    if (!meMarker) {
-      meCircle = L.circle(ll, { radius: state.me.acc, stroke: false, fillColor: ME, fillOpacity: .12, interactive: false }).addTo(meLayer);
-      meMarker = L.marker(ll, { icon: L.divIcon({ className: 'me', html: '<i hidden></i><b></b>', iconSize: [44, 44] }), interactive: false, keyboard: false, zIndexOffset: 2000 }).addTo(meLayer);
-    } else { meCircle.setLatLng(ll).setRadius(state.me.acc); meMarker.setLatLng(ll); }
-    const arrow = meMarker.getElement()?.querySelector('i');
-    if (arrow && heading != null) {
-      meRot += turnBetween(((meRot % 360) + 360) % 360, heading); // turn the short way round
-      arrow.hidden = false; arrow.style.rotate = `${meRot.toFixed(1)}deg`;
+    moveMe(ll);
+    if (heading != null) { meEl.firstChild.hidden = false; meMarker.setRotation(heading); }
+    if (centreOnFix || (first && map.getZoom() < 4)) { goTo(ll, 15, 0); centreOnFix = false; }
+    else if (followMe && state.tab === 'run') {
+      document.body.classList.toggle('heading-up', rotating());
+      camera({ center: ll2(ll), easing: t => t }, 950); // one steady move per fix, in step with the dot
+      cameraKey = '';
     }
-    if (centreOnFix || (first && map.getZoom() < 5)) { map.setView(ll, Math.max(map.getZoom(), 16), { animate: false }); map.panTo(viewCentre(ll), { animate: false }); centreOnFix = false; }
-    else if (followMe && state.tab === 'run') { layoutMap(); map.panTo(viewCentre(ll)); }
     trackFix(pos);
     if (guide && state.run && !state.run.paused) advanceGuide(guide, ll);
     updateCue();
@@ -520,8 +589,8 @@
     else toast('Location is off for this site. Allow it in your browser settings.');
   }
   function locate() {
-    followMe = true; layoutMap();
-    if (state.me) { const here = [state.me.lat, state.me.lng]; if (map.getZoom() < 16) map.setView(here, 16, { animate: false }); map.panTo(viewCentre(here)); }
+    followMe = true; cameraKey = '';
+    if (state.me) goTo([state.me.lat, state.me.lng], 15);
     else { centreOnFix = true; if (state.geo === 'denied') state.geo = 'idle'; startGeo(); }
     if (state.geo === 'unsupported') toast('This browser can’t share your location.');
   }
@@ -572,12 +641,10 @@
   async function addPoint(ll) {
     snapshot();
     if (!plan.wps.length) { plan.wps.push(ll); return planChanged(); }
-    const waiting = L.layerGroup([
-      L.polyline([plan.wps.at(-1), ll], { color: isDark() ? '#fff' : INK, weight: 3, dashArray: '2 8', opacity: .7, interactive: false }),
-      L.marker(ll, { icon: L.divIcon({ className: 'wp wp-wait', iconSize: [36, 36] }), interactive: false, keyboard: false }),
-    ]).addTo(map);
+    drawLine(waitLayer, [plan.wps.at(-1), ll], { dash: true });
+    waitLayer.marker(ll, '', { className: 'wp wp-wait', size: [36, 36] });
     const leg = await legBetween(plan.wps.at(-1), ll);
-    waiting.remove();
+    waitLayer.clear();
     if (plan.wps.length === 1) plan.wps[0] = leg[0]; // the first point moves onto the path
     plan.legs.push(leg);
     plan.wps.push(leg.at(-1));
@@ -597,17 +664,17 @@
     planChanged();
   }
   function wpMarker(group, i, kind, fresh) {
-    const m = L.marker(plan.wps[i], {
-      icon: L.divIcon({ className: `wp wp-${kind} ${fresh ? 'wp-new' : ''}`, iconSize: [36, 36] }),
-      draggable: true, keyboard: false, zIndexOffset: { start: 1000, end: 500, mid: 0 }[kind],
-    }).addTo(group);
+    const m = group.marker(plan.wps[i], '', { className: `wp wp-${kind} ${fresh ? 'wp-new' : ''}`, size: [36, 36], draggable: true, z: { start: 3, end: 2, mid: 1 }[kind] });
     m.on('dragend', () => {
-      const ll = m.getLatLng();
-      planQueue = planQueue.then(() => moveWaypoint(i, [ll.lat, ll.lng])).catch(() => {});
+      const at = m.getLngLat();
+      planQueue = planQueue.then(() => moveWaypoint(i, [at.lat, at.lng])).catch(() => {});
     });
   }
   const queuePoint = ll => { planQueue = planQueue.then(() => addPoint(ll)).catch(() => {}); };
-  map.on('click', e => { if (state.tab === 'plan') queuePoint([e.latlng.lat, e.latlng.lng]); });
+  map.on('click', e => {
+    if (state.tab !== 'plan' || e.originalEvent.target.closest?.('.maplibregl-marker')) return; // a tap on a point is not a new point
+    queuePoint([e.lngLat.lat, e.lngLat.lng]);
+  });
 
   function undoPlan() {
     const prev = plan.undo.pop();
@@ -679,7 +746,7 @@
     armSound(); speak(`${SPORTS[state.sport].Noun} started`); // also unlocks the voice on phones, which need a tap first
     beginRunUi();
     followMe = true;
-    if (state.me) map.setView([state.me.lat, state.me.lng], Math.max(map.getZoom(), 16));
+    if (state.me) goTo([state.me.lat, state.me.lng], 15);
   }
   function beginRunUi() {
     document.body.classList.add('running');
@@ -760,7 +827,7 @@
       trackLines[seg[0][3]] = seg.length > 1 ? drawLine(g, seg) : [];
     });
     const ghost = ghostRun();
-    ghostMarker = ghost ? L.circleMarker(pair(ghost.points[0]), { radius: 8, color: INK, weight: 3, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(g) : null;
+    ghostMarker = ghost ? g.marker(ghost.points[0], '', { className: 'runner runner-ghost', size: [22, 22], z: 4 }) : null;
   }
   /** Your best earlier run on the route being followed: it moves on the map at the pace you ran then. */
   let ghostMarker = null;
@@ -768,7 +835,7 @@
   function ghostText(r, ms) {
     const ghost = ghostRun(); if (!ghost) return '';
     const tl = effort(ghost).tl;
-    ghostMarker?.setLatLng(at(tl, 'e', ms).ll);
+    ghostMarker?.setLngLat(ll2(at(tl, 'e', ms).ll));
     if (r.distance < 20) return `Racing your best, ${fmtDur(ghost.duration)}`;
     if (r.distance >= tl.at(-1).d) return 'Past the end of your best run';
     const delta = (at(tl, 'd', r.distance).e - ms) / 1000; // when the ghost was here, minus now
@@ -851,6 +918,61 @@
    * A round trip of about the asked distance: a triangle of paths from the start, resized until its
    * length is close. Each "Another loop" turns the triangle and flips its direction.
    */
+  /**
+   * Resize the shape you pinned to a distance you choose. Your points mark out the area; this joins them
+   * into a loop along real paths, measures it, then grows or shrinks the shape away from the start point
+   * and tries again until the length is within about 6 % of the target. The start stays where you put it.
+   */
+  let fitBusy = false;
+  async function resizePlan() {
+    if (fitBusy || plan.wps.length < 2) return;
+    const v = parseFloat($('#fitDist')?.value);
+    if (!(v >= 0.5 && v <= 100)) return toast('Enter a distance between 0.5 and 100.');
+    if (!navigator.onLine) return toast('Resizing needs a connection.');
+    const pins = plan.wps.slice();
+    if (planClosed()) pins[pins.length - 1] = pins[0]; else pins.push(pins[0]);       // always a loop back to the start
+    if (pins.length > 10) return toast('Resizing works with up to 9 points. Remove a few and try again.');
+    const target = v * unit().m, origin = pins[0];
+    const scaled = k => pins.map(p => [origin[0] + (p[0] - origin[0]) * k, origin[1] + (p[1] - origin[1]) * k]);
+    fitBusy = true; render();
+    try {
+      let scale = 1, best = null;
+      for (let i = 0; i < 4; i++) {
+        const pts = scaled(scale), legs = [];
+        let from = pts[0];
+        for (let j = 1; j < pts.length; j++) {
+          const leg = await routeLeg(from, j === pts.length - 1 ? legs[0][0] : pts[j]);  // the last leg returns to the snapped start
+          legs.push(leg); from = leg.at(-1);
+        }
+        const len = lineLength(legs.flat());
+        if (!best || Math.abs(len - target) < Math.abs(best.len - target)) best = { legs, len };
+        if (Math.abs(len - target) / target < 0.06) break;
+        scale *= Math.min(2, Math.max(0.4, target / len));
+      }
+      snapshot();
+      plan.legs = best.legs; plan.wps = [best.legs[0][0], ...best.legs.map(leg => leg.at(-1))];
+      fitBusy = false;
+      planChanged();
+      fitTo(planLine());
+      toast(`Resized to ${distText(best.len)}`);
+    } catch {
+      fitBusy = false; render();
+      toast('Couldn’t find paths for that size. Try another distance, or move a point.');
+    }
+  }
+  // What each planning tool does, shown from the ? button on the map.
+  const PLAN_HELP = [
+    ['Tap the map', 'Adds a point. The route follows paths to it.'],
+    ['Drag a point', 'Moves it, and the route re-routes around it.'],
+    ['Undo', 'Takes back your last change.'],
+    ['Out and back', 'Adds the return trip along the same way.'],
+    ['Close loop', 'Finds a different way back to the start.'],
+    ['Loop of', 'Suggests a round trip of that length from where you are.'],
+    ['Resize to', 'Pin a rough shape around an area, then stretch or shrink it into a loop of the distance you want.'],
+    ['Follow paths', 'Off draws straight lines between points.'],
+    ['Run or Ride', 'Chooses footpaths or roads and cycleways.'],
+  ];
+
   async function suggestLoop(again) {
     if (loopBusy) return;
     const field = $('#loopDist');
@@ -860,7 +982,7 @@
     let start = again && plan.loop ? plan.loop.start : null;
     if (!start) {
       const c = map.getCenter();
-      start = state.me && map.getBounds().contains([state.me.lat, state.me.lng]) ? [state.me.lat, state.me.lng] : [c.lat, c.lng];
+      start = state.me && inView([state.me.lat, state.me.lng]) ? [state.me.lat, state.me.lng] : [c.lat, c.lng];
     }
     const bearing = (loopTry * 100 + 20) % 360, turn = loopTry % 2 ? -1 : 1; loopTry++;
     loopBusy = true; render();
@@ -984,7 +1106,9 @@
   /** Sparks flying out of a token as it's collected. */
   function burst(ll, points) {
     const sparks = Array.from({ length: 12 }, (_, i) => `<i style="--a:${i * 30}deg"></i>`).join('');
-    const m = L.marker(ll, { icon: L.divIcon({ className: 'burst', html: `${sparks}<b>+${points}</b>`, iconSize: [2, 2] }), interactive: false, keyboard: false, zIndexOffset: 3000 }).addTo(map);
+    const el = Object.assign(document.createElement('div'), { className: 'burst', innerHTML: `${sparks}<b>+${points}</b>` });
+    el.style.pointerEvents = 'none'; el.style.zIndex = 9;
+    const m = new maplibregl.Marker({ element: el }).setLngLat(ll2(ll)).addTo(map);
     setTimeout(() => m.remove(), 1200);
   }
   let popTimer;
@@ -1287,11 +1411,8 @@
   };
   function drawTokens(group, tokens) {
     const next = tokens.findIndex(t => !t.got);
-    tokens.forEach((t, i) => L.marker(t.ll, {
-      // the marker itself only holds the position; the coin inside it is what grows, glows and turns
-      icon: L.divIcon({ className: 'pin', html: `<span class="token ${t.got ? 'got' : ''} ${i === next ? 'next' : ''} ${TOKEN_GLYPH[t.kind] ? 'bonus' : ''}">${t.got ? '' : TOKEN_GLYPH[t.kind] || TOKEN_STAR}</span>`, iconSize: [26, 26] }),
-      interactive: false, keyboard: false, zIndexOffset: t.got ? -100 : 100,
-    }).addTo(group));
+    // the marker itself only holds the position; the coin inside it is what grows and glows
+    tokens.forEach((t, i) => group.marker(t.ll, `<span class="token ${t.got ? 'got' : ''} ${i === next ? 'next' : ''} ${TOKEN_GLYPH[t.kind] ? 'bonus' : ''}">${t.got ? '' : TOKEN_GLYPH[t.kind] || TOKEN_STAR}</span>`, { size: [26, 26], z: t.got ? 0 : i === next ? 3 : 2 }));
   }
 
   /* ---------- GPX import ---------- */
@@ -1406,16 +1527,11 @@
     const g = layers.history, r = state.replay; g.clearLayers(); r.markers = [];
     [...r.runs.keys()].reverse().forEach(k => {       // the ghost goes underneath
       segments(r.runs[k].points).forEach(seg => drawLine(g, seg, k ? { under: true } : {}));
-      r.efforts[k].rests.forEach(rest => L.marker(rest.ll, {
-        icon: L.divIcon({ className: 'pin', html: `<span class="mark rest ${k ? 'rest-ghost' : ''}">${fmtDur(rest.dur / 1000)}</span>`, iconSize: [44, 22] }), interactive: false, keyboard: false,
-      }).addTo(g));
+      r.efforts[k].rests.forEach(rest => g.marker(rest.ll, `<span class="mark rest ${k ? 'rest-ghost' : ''}">${fmtDur(rest.dur / 1000)}</span>`, { size: [44, 22], z: 2 }));
     });
     r.runs.forEach((run, k) => {
-      r.markers[k] = L.circleMarker(pair(run.points[0]), k
-        ? { radius: 8, color: INK, weight: 3, fillColor: '#fff', fillOpacity: 1, interactive: false }
-        : { radius: 8, color: '#fff', weight: 3, fillColor: ACCENT, fillOpacity: 1, interactive: false }).addTo(g);
+      r.markers[k] = g.marker(run.points[0], '', { className: `runner ${k ? 'runner-ghost' : ''}`, size: [22, 22], z: k ? 4 : 5 });
     });
-    r.markers[0].bringToFront();
     fitTo(r.runs.flatMap(run => run.points));
   }
   function replayTick(now) {
@@ -1429,7 +1545,7 @@
   function paintReplay() {
     const r = state.replay; if (!r || !$('#rpClock')) return;
     const pos = r.efforts.map(e => at(e.tl, 'w', r.t));
-    pos.forEach((p, k) => { r.markers[k]?.setLatLng(p.ll); $(`#rpD${k}`).textContent = distText(p.d); });
+    pos.forEach((p, k) => { r.markers[k]?.setLngLat(ll2(p.ll)); $(`#rpD${k}`).textContent = distText(p.d); });
     $('#rpClock').textContent = fmtDur(r.t / 1000);
     $('#rpSeek').value = Math.round(r.t / r.total * 1000);
     $('#playBtn').textContent = r.playing ? 'Pause' : r.t >= r.total ? 'Replay' : 'Play';
@@ -1551,6 +1667,9 @@
       ${['run', 'ride'].map(k => `<button data-sport="${k}" aria-pressed="${state.sport === k}">${sportIcon(k)}${SPORTS[k].Noun}</button>`).join('')}
     </div>`;
   function viewPlan() {
+    if (state.planHelp) return `
+      <div class="head head-mid"><h2 class="title">Planning a route</h2><button class="link" data-act="planHelp">Done</button></div>
+      <dl class="help">${PLAN_HELP.map(([term, what]) => `<div><dt>${term}</dt><dd>${what}</dd></div>`).join('')}</dl>`;
     if (loopBusy && !plan.wps.length) return `
       <div class="head"><div>${skel('150px', 54)}<p>${skel('210px', 16)}</p><p>${skel('170px', 16)}</p></div></div>
       <p class="muted" role="status">Finding a loop of about ${loopTarget()}${NBSP}${unit().label}…</p>
@@ -1573,6 +1692,11 @@
       </div>
       ${sportSeg()}
       <label class="row"><span>Follow ${state.sport === 'ride' ? 'roads and cycleways' : 'paths'}</span><input class="switch" type="checkbox" role="switch" data-change="snap" ${plan.snap ? 'checked' : ''}></label>
+      ${plan.wps.length > 1 ? `<div class="row loop-row">
+        <label for="fitDist">Resize to</label>
+        <span class="loop-field"><input class="num-input" id="fitDist" type="number" inputmode="decimal" min="0.5" max="100" step="0.5" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
+        <button class="btn btn-auto btn-small" data-act="resizePlan" ${fitBusy ? 'disabled data-busy' : ''}>${fitBusy ? 'Resizing…' : 'Resize'}</button>
+      </div>` : ''}
       <div class="actions">
         <button class="btn" data-act="runPlan" ${ready ? '' : 'disabled'}>${SPORTS[state.sport].follow}</button>
         <button class="btn btn-primary" data-act="save" ${ready ? '' : 'disabled'}>Save route</button>
@@ -1667,7 +1791,7 @@
      hour. A different fingerprint means a newer version is on the server (the look itself also saves
      that version for offline). Nothing reloads by itself: you get a notice, a dot on Settings, and a
      Reload button, and none of it interrupts a run. */
-  const APP_FILES = ['index.html', 'app.js', 'styles.css', 'sw.js'];
+  const APP_FILES = ['index.html', 'app.js', 'mapstyle.js', 'styles.css', 'sw.js'];
   const update = { mine: null, latest: null, status: 'checking', checkedAt: 0, told: false };
   async function fingerprint() {
     const parts = await Promise.all(APP_FILES.map(async f => {
@@ -1758,6 +1882,7 @@
         ${toggle('Checkpoint tokens', 'tokens', state.tokensOn)}
       </div>
       ${update.status === 'ready' ? '' : aboutBlock()}
+      <p class="foot">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, drawn from <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> data served by <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
       <p class="foot">Runs, rides and routes are kept on this device only. Clearing this site’s data in your browser removes them, so export anything you want to keep.</p>`;
   }
   function viewDetail() {
@@ -1842,7 +1967,7 @@
   function glideSheet(from) {
     sheetEl.style.transition = 'none'; sheetEl.style.height = '';
     const to = sheetEl.offsetHeight;
-    sheetTarget = to;
+    sheetTarget = to; layoutMap();
     if (!phone.matches || !from || Math.abs(to - from) < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) { sheetEl.style.transition = ''; return; }
     sheetEl.classList.add('sizing');
     sheetEl.style.height = `${from}px`;
@@ -1873,7 +1998,7 @@
     $('#mini').textContent = miniText();
     const view = $('#view');
     const now = { tab: state.tab, seg: state.seg, detail: state.detail?.id || '', replay: !!state.replay };
-    const key = [now.tab, now.detail, now.replay, state.tab === 'plan' ? !!plan.wps.length : '', state.tab === 'run' ? !!state.run : ''].join('|');
+    const key = [now.tab, now.detail, now.replay, state.tab === 'plan' ? `${!!plan.wps.length}${state.planHelp ? 'help' : ''}` : '', state.tab === 'run' ? !!state.run : ''].join('|');
     const changed = key !== viewKey, dir = changed ? slideDirection(now) : null;
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     // The outgoing screen is kept as a still copy so it can slide away while the new one slides in.
@@ -1918,7 +2043,8 @@
     $('.tab[data-tab="run"] span').textContent = SPORTS[goSport].Noun;
     $('.tab[data-tab="run"] path').setAttribute('d', SPORTS[goSport].icon);
     const chips = $('#chips');
-    chips.hidden = state.tab !== 'plan' || !plan.wps.length;
+    chips.hidden = state.tab !== 'plan';
+    for (const c of chips.querySelectorAll('[data-act="undo"], [data-act="outback"], [data-act="loop"]')) c.hidden = !plan.wps.length; // the ? stays
     $('[data-act="undo"]', chips).disabled = !plan.undo.length;
     $('[data-act="outback"]', chips).disabled = !plan.legs.length;
     $('[data-act="loop"]', chips).disabled = plan.wps.length < 2 || planClosed();
@@ -1928,7 +2054,7 @@
   }
   /** Switch what the map shows to match the tab, then render the sheet. */
   function showTab() {
-    for (const [name, layer] of Object.entries(layers)) name === state.tab ? layer.addTo(map) : layer.remove();
+    for (const [name, group] of Object.entries(layers)) group.show(name === state.tab);
     if (state.tab === 'plan') drawPlan();
     if (state.tab === 'run') { drawRun(); startGeo(); if (state.follow && !state.run) fitTo(state.follow.line); }
     if (state.tab === 'history') { if (state.replay) drawReplay(); else drawDetail(); }
@@ -1960,8 +2086,8 @@
     headingUp() {
       state.headingUp = !state.headingUp; store.set('headingUp', state.headingUp);
       if (state.headingUp) followMe = true;
-      layoutMap();
-      if (state.headingUp && state.me) map.panTo(viewCentre([state.me.lat, state.me.lng]));
+      cameraKey = '';
+      if (state.headingUp && state.me) goTo([state.me.lat, state.me.lng]); else layoutMap();
       toast(state.headingUp ? 'Map turns to face the way you’re going' : 'Map stays north up');
     },
     toggleUnits() {
@@ -1980,6 +2106,8 @@
       render(); // the activity underneath picks up the log that was just filled in
       updateChanged(); // and an update notice held back during the run can show now
     },
+    resizePlan,
+    planHelp() { state.planHelp = !state.planHelp; render(); },
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
     goRun: () => go('run'), goPlan: () => go('plan'),
@@ -2035,14 +2163,14 @@
       if (state.tab === 'run') drawRun(); // token spacing differs
       return render();
     }
-    if (el.dataset.themeSet) { state.theme = el.dataset.themeSet; store.set('theme', state.theme); applyTheme(); return showTab(); }
+    if (el.dataset.themeSet) { state.theme = el.dataset.themeSet; store.set('theme', state.theme); applyTheme(); return render(); }
     if (el.dataset.openRun) { state.seg = 'runs'; state.detail = { kind: 'runs', id: el.dataset.openRun }; return showTab(); }
     if (el.dataset.open) { state.detail = { kind: state.seg, id: el.dataset.open }; return showTab(); }
   });
   document.addEventListener('change', async e => {
     const what = e.target.dataset.change;
     if (e.target.matches('.switch')) navigator.vibrate?.(8);
-    if (what === 'headingUp') { state.headingUp = e.target.checked; store.set('headingUp', state.headingUp); layoutMap(); }
+    if (what === 'headingUp') { state.headingUp = e.target.checked; store.set('headingUp', state.headingUp); cameraKey = ''; layoutMap(); }
     if (what === 'voice') { state.voiceOn = e.target.checked; store.set('voice', state.voiceOn); if (state.voiceOn) speak('Voice cues on'); }
     if (what === 'tokens') { state.tokensOn = e.target.checked; store.set('tokens', state.tokensOn); drawRun(); }
     if (what === 'snap') { plan.snap = e.target.checked; store.set('plan', { wps: plan.wps, legs: plan.legs, snap: plan.snap, editId: plan.editId }); }

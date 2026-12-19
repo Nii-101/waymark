@@ -1,12 +1,12 @@
-/* Waymark service worker: app shell works offline; map tiles you've already seen are kept. */
-const SHELL = 'waymark-shell-v2';
-const TILES = 'waymark-tiles-v1';
-const MAX_TILES = 600;
+/* Waymark service worker: the app works offline, and map areas you've already looked at are kept. */
+const SHELL = 'waymark-shell-v3';
+const TILES = 'waymark-tiles-v2';
+const MAX_TILES = 900; // vector tiles and map fonts, each small
 const PRECACHE = [
-  './', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'app.js', 'mapstyle.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
+  'https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css',
+  'https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js',
 ];
 
 self.addEventListener('install', e => {
@@ -29,8 +29,8 @@ async function cacheFirst(req, cacheName, limit) {
   }
   return res;
 }
-async function networkFirst(req) {
-  const cache = await caches.open(SHELL);
+async function networkFirst(req, cacheName = SHELL) {
+  const cache = await caches.open(cacheName);
   try {
     const res = await fetch(req, { cache: 'no-cache' }); // always check for a newer version, so updates show up at once
     if (res.ok) cache.put(req, res.clone());
@@ -47,7 +47,11 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.hostname === 'routing.openstreetmap.de' || url.hostname === 'api.open-meteo.com') return;                    // live path and height lookups: never cached
-  if (url.hostname.endsWith('tile.openstreetmap.org')) return e.respondWith(cacheFirst(req, TILES, MAX_TILES));
+  if (url.hostname === 'tiles.openfreemap.org') {
+    // Map tiles and fonts never change at a given address, so keep them. The small index that says where
+    // the current tiles live does change, so ask for a fresh one and fall back to the saved copy offline.
+    return e.respondWith(url.pathname.endsWith('.pbf') ? cacheFirst(req, TILES, MAX_TILES) : networkFirst(req, TILES));
+  }
   if (url.origin === location.origin) return e.respondWith(networkFirst(req)); // fresh when online, cached when not
-  e.respondWith(cacheFirst(req, SHELL));                                       // Leaflet and fonts
+  e.respondWith(cacheFirst(req, SHELL));                                       // the map engine and fonts
 });

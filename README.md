@@ -22,16 +22,17 @@ GPS and installing both need HTTPS, so host the folder on any static host (GitHu
 
 ## What talks to the internet
 
-- Map images: OpenStreetMap tile servers.
+- Map: vector tiles and map fonts from `tiles.openfreemap.org` (OpenStreetMap data in the OpenMapTiles format), drawn on the device by MapLibre in the style defined in `mapstyle.js`.
 - "Follow paths": each new point sends that leg's start and end coordinates to `routing.openstreetmap.de` (FOSSGIS). Turn the switch off to draw straight lines and skip that lookup.
 - Elevation: when you plan, save or open a route or run, points sampled along its line are sent to `api.open-meteo.com` to get ground height. The result is stored with the record, so it is asked once. If that can't be reached, a run falls back to the phone's own GPS altitude.
 - Voice notes: the mic on the activity log uses your browser's built-in speech recognition, which on most phones sends the audio to the browser maker's speech service (Google for Chrome, Apple for Safari). Waymark itself never receives or stores audio, only the resulting text.
-- Leaflet (unpkg) and the Barlow typeface (Google Fonts), cached after first load.
+- MapLibre GL JS (unpkg) and the Barlow typeface (Google Fonts), cached after first load.
 
 Apart from the elevation lookup above, recorded runs stay on the device unless you export a GPX file.
 
 ## Files
 
 - `index.html`, `styles.css`, `app.js`: the app.
+- `mapstyle.js`: the map's look, light and dark.
 - `sw.js`: offline cache (app shell, plus map tiles you've already viewed).
 - `manifest.webmanifest`, `icons/`: install metadata.

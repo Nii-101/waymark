@@ -1029,3 +1029,74 @@ body[data-tab="run"] .toast { max-width: calc(100% - 136px); }   /* leaves the c
 /* Update card: the button comes straight after the header so it is in view on the smallest phones */
 .about-new { gap: 8px; margin-top: 12px; padding-top: 0; border-top: 0; }
 .about-new .foot { text-align: center; text-wrap: balance; }
+
+/* Planner help: a round ? on the map, and a short list of what each tool does */
+.chip-help { width: 44px; padding: 0; margin-left: auto; border-radius: 50%; font-weight: 600; }
+.help { display: grid; }
+.help > div { display: grid; grid-template-columns: 104px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--separator); }
+.help dt { font: var(--t-control); }
+.help dd { color: var(--muted); text-wrap: pretty; }
+
+/* ==========================================================================
+   Vector map (MapLibre). The map draws itself in Waymark's colours, so the old
+   picture-tile filters and the turn-the-whole-element trick are gone.
+   ========================================================================== */
+#map { background: var(--map-bg); }
+:root { --map-bg: #F2F0EA; }
+:root[data-theme="dark"] { --map-bg: #15161A; }
+.maplibregl-map { font: inherit; }
+body[data-tab="plan"] .maplibregl-canvas-container.maplibregl-interactive { cursor: crosshair; }
+body.heading-up #map { transition: none; }
+
+/* Markers: the map positions the outer element every frame, so nothing on it may animate or transform */
+.pin, .me, .burst { transition: none !important; }
+.pin { display: block; }
+.me { width: 44px; height: 44px; transition: none; }
+.wp { cursor: grab; }
+.wp:active { cursor: grabbing; }
+.runner { display: grid; place-items: center; }
+.runner::after { content: ""; width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
+.runner-ghost::after { background: #fff; border-color: var(--ink); }
+
+/* Map credit: MapLibre's own compact control, restyled to match the floating buttons */
+.maplibregl-ctrl-top-left { top: var(--safe-t); }
+.maplibregl-ctrl-top-left .maplibregl-ctrl { margin: 12px 0 0 12px; }
+.maplibregl-ctrl-attrib.maplibregl-compact { min-height: 28px; border-radius: 14px; background: var(--elevated); color: var(--fg); box-shadow: var(--shadow-float); font: var(--t-foot); }
+.maplibregl-ctrl-attrib.maplibregl-compact-show { padding: 4px 34px 4px 10px; }
+.maplibregl-ctrl-attrib a { color: inherit; }
+.maplibregl-ctrl-attrib-button { width: 28px; height: 28px; border-radius: 50%; background-color: transparent; }
+:root[data-theme="dark"] .maplibregl-ctrl-attrib-button { filter: invert(1); }
+.maplibregl-ctrl-group { border-radius: var(--r-group); overflow: hidden; box-shadow: var(--shadow-float) !important; background: var(--elevated); }
+.maplibregl-ctrl-group button { width: 44px; height: 44px; }
+:root[data-theme="dark"] .maplibregl-ctrl-group button span { filter: invert(1); }
+.cue { top: calc(52px + var(--safe-t)); }
+.toast { top: calc(66px + var(--safe-t)); }
+@media (min-width: 900px) { .cue { top: 56px; } }
+
+.pin.wp, .pin.runner { display: grid; place-items: center; }
+
+.foot a { color: inherit; text-underline-offset: 2px; }
+.maplibregl-ctrl-attrib.maplibregl-compact { margin: 12px 0 0 12px; }
+.maplibregl-ctrl-attrib.maplibregl-compact-show { max-width: calc(100vw - 92px); }
+
+/* Tokens, made cheap to draw. The earlier coins stacked blurred shadows and animated them, which had to be
+   repainted every frame over the map. Now: flat rings with no blur, and the "next" pulse is a separate
+   ring that only changes size and opacity, which the graphics card does without repainting anything. */
+.token { position: relative; box-shadow: 0 0 0 2px var(--ink); animation: none !important; }
+.token.next { scale: 1.2; }
+.token.next::before {
+  content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 3px solid var(--token);
+  animation: token-ring 1.8s cubic-bezier(.2, .6, .4, 1) infinite; will-change: transform, opacity; pointer-events: none;
+}
+@keyframes token-ring { from { transform: scale(1); opacity: .9; } to { transform: scale(2.1); opacity: 0; } }
+.token.bonus { scale: 1.25; box-shadow: 0 0 0 2px var(--ink), 0 0 0 5px #fff, 0 0 0 7px var(--ink); }
+.token.bonus.next { scale: 1.4; }
+.token.got, .token.bonus.got { scale: .42; background: var(--ink); box-shadow: 0 0 0 3px #fff; opacity: .8; }
+.token.got::before { display: none; }
+.runner::after, .wp::after, .me b { box-shadow: 0 0 0 1px rgba(0, 0, 0, .25); }   /* hairline instead of a blurred shadow */
+.me i::before { filter: none; }
+.me i::after { content: ""; position: absolute; left: 50%; top: -5px; translate: -50% 0; border: 12px solid transparent; border-top: 0; border-bottom: 18px solid #fff; z-index: -1; }
+@media (prefers-reduced-motion: reduce) { .token.next::before { animation: none; opacity: .6; } }
+.me i::after { display: none; }          /* the plain wedge reads cleanly on the new map without a backing shape */
+.me i::before { top: -3px; border-width: 0 8px 13px; }
+@media (max-width: 899px) { body.running .sheet { height: min(50dvh, 328px); } }   /* the run panel hugs its content */

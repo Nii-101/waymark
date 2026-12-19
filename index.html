@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:ital,wght@1,600;1,700&display=swap">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" crossorigin>
   <link rel="stylesheet" href="styles.css">
   <style>
     /* Launch screen. Inline, so it is on screen before the stylesheet or any script has loaded. */
@@ -57,7 +57,6 @@
     <button class="fab fab-compass" id="compass" data-act="headingUp" aria-pressed="true" aria-label="Turn the map to face the way I’m going">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m12 6 3 6-3 6-3-6z"/></svg>
     </button>
-    <p class="attribution">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p>
     <div class="cue" id="cue" hidden>
       <svg id="cueArrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5M5 12l7-7 7 7"/></svg>
       <span id="cueText"></span>
@@ -68,6 +67,7 @@
       <button class="chip" data-act="outback">Out and back</button>
       <button class="chip" data-act="loop">Close loop</button>
       <button class="chip" data-act="anotherLoop" hidden>Another loop</button>
+      <button class="chip chip-help" data-act="planHelp" aria-label="How planning works">?</button>
     </div>
   </div>
 
@@ -115,7 +115,8 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin></script>
+  <script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js" crossorigin></script>
+  <script src="mapstyle.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
