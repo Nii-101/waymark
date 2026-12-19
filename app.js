@@ -981,7 +981,7 @@
     ['Undo', 'Takes back your last change.'],
     ['Out and back', 'Adds the return trip along the same way.'],
     ['Close loop', 'Finds a different way back to the start.'],
-    ['Loop of', 'Suggests a round trip of that length from where you are.'],
+    ['Get a loop', 'Finds a round trip of the distance you pick, starting and ending where you are.'],
     ['Resize to', 'Pin a rough shape around an area, then stretch or shrink it into a loop of the distance you want.'],
     ['Follow paths', 'Off draws straight lines between points.'],
     ['Run or Ride', 'Chooses footpaths or roads and cycleways.'],
@@ -991,7 +991,7 @@
     if (loopBusy) return;
     const field = $('#loopDist');
     if (field) { const v = parseFloat(String(field.value).replace(',', '.')); if (v >= 0.5 && v <= 60) { state.loopDist = v; store.set('loopDist', v); } }
-    if (!navigator.onLine) return toast('Loop suggestions need a connection.');
+    if (!navigator.onLine) return toast('Finding a loop needs a connection.');
     const target = loopTarget() * unit().m;
     let start = again && plan.loop ? plan.loop.start : null;
     if (!start) {
@@ -1019,7 +1019,7 @@
       planChanged();
       plan.loop = { start }; render();
       fitTo(planLine());
-      toast(`Loop suggested, ${distText(best.len)}`);
+      toast(`Found a ${distText(best.len)} loop`);
     } catch {
       loopBusy = false; render();
       toast('Couldn’t find a loop there. Move the map to somewhere with paths and try again.');
@@ -1681,6 +1681,15 @@
     <div class="seg seg-sport" role="group" aria-label="Activity">
       ${['run', 'ride'].map(k => `<button data-sport="${k}" aria-pressed="${state.sport === k}">${sportIcon(k)}${SPORTS[k].Noun}</button>`).join('')}
     </div>`;
+  const LOOP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3l3 3-3 3"/><path d="M4 12V9a3 3 0 0 1 3-3h13"/><path d="M7 21l-3-3 3-3"/><path d="M20 12v3a3 3 0 0 1-3 3H4"/></svg>';
+  const STEP_ICON = { less: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>', more: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12M12 6v12"/></svg>' };
+  /** Make the loop a step shorter or longer (whole units; halves under 2). */
+  function stepLoop(dir) {
+    const typed = parseFloat(String($('#loopDist')?.value).replace(',', '.')), now = typed > 0 ? typed : loopTarget();
+    const step = (dir < 0 ? now <= 2 : now < 2) ? 0.5 : 1;
+    state.loopDist = Math.min(60, Math.max(0.5, Math.round((now + dir * step) * 2) / 2)); store.set('loopDist', state.loopDist);
+    const field = $('#loopDist'); if (field) field.value = state.loopDist;
+  }
   function viewPlan() {
     if (state.planHelp) return `
       <div class="head head-mid"><h2 class="title">Planning a route</h2><button class="link" data-act="planHelp">Done</button></div>
@@ -1689,15 +1698,24 @@
       <div class="head"><div>${skel('150px', 54)}<p>${skel('210px', 16)}</p><p>${skel('170px', 16)}</p></div></div>
       <p class="muted" role="status">Finding a loop of about ${loopTarget()}${NBSP}${unit().label}…</p>
       <div class="actions">${skel('100%', 48, 'skel-pill')}</div>`;
-    if (!plan.wps.length) return stateView({
-      glyph: 'route', title: 'Plan a route',
-      body: 'Tap the map to add points; the route follows paths between them. Drag a point to move it.',
-      action: state.me ? null : { act: 'locate', label: 'Go to my location' },
-    }) + sportSeg() + `
-      <div class="row loop-row">
-        <label for="loopDist">Loop of</label>
-        <span class="loop-field"><input class="num-input" id="loopDist" type="text" inputmode="decimal" enterkeyhint="go" autocomplete="off" maxlength="5" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
-        <button class="btn btn-auto btn-small" data-act="suggestLoop" ${loopBusy ? 'disabled data-busy' : ''}>${loopBusy ? 'Finding…' : 'Suggest'}</button>
+    // Nothing drawn yet: the two ways to start, the one with a button last (nearest the thumb).
+    if (!plan.wps.length) return sportSeg() + `
+      <h2 class="start-title">New ${SPORTS[state.sport].noun} route</h2>
+      <div class="start-way">
+        <span class="start-icon">${svg('route')}</span>
+        <p><b>Draw it</b><br><span class="muted">Tap the map to start.</span></p>
+      </div>
+      <div class="start-way start-loop">
+        <span class="start-icon">${LOOP_ICON}</span>
+        <p><b>Or get a loop</b><br><span class="muted">A round trip from here.</span></p>
+        <div class="start-go">
+        <div class="stepper" role="group" aria-label="Loop distance">
+          <button data-act="loopLess" aria-label="Shorter">${STEP_ICON.less}</button>
+          <span class="loop-field"><input class="num-input" id="loopDist" type="text" inputmode="decimal" enterkeyhint="go" autocomplete="off" maxlength="5" aria-label="Loop distance in ${unit().label}" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
+          <button data-act="loopMore" aria-label="Longer">${STEP_ICON.more}</button>
+        </div>
+        <button class="btn btn-primary" data-act="suggestLoop" ${loopBusy ? 'disabled data-busy' : ''}>${loopBusy ? 'Finding…' : 'Find a loop'}</button>
+        </div>
       </div>`;
     const d = lineLength(planLine()), ready = plan.legs.length > 0;
     return `
@@ -2135,6 +2153,7 @@
     },
     resizePlan,
     planHelp() { state.planHelp = !state.planHelp; render(); },
+    loopLess: () => stepLoop(-1), loopMore: () => stepLoop(1),
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
     goRun: () => go('run'), goPlan: () => go('plan'),
@@ -2345,7 +2364,7 @@
     const el = $('#coach'); let text = '';
     if (state.coach && state.tab === 'plan' && !state.planHelp) {
       const n = plan.wps.length;
-      if (state.coach === 'loop') text = n ? 'Not the one? Try Another loop. Happy? Save it or run it.' : loopBusy ? '' : 'Set a distance below, then press Suggest.';
+      if (state.coach === 'loop') text = n ? 'Not the one? Try Another loop. Happy? Save it or run it.' : loopBusy ? '' : 'Pick a distance below, then tap Find a loop.';
       else text = n === 0 ? 'Tap the map where your route starts.'
         : n === 1 ? 'Now tap where you want to go next.'
         : planClosed() ? 'That’s a route. Save it, or press the run button.'
