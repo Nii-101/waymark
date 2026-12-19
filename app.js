@@ -56,6 +56,8 @@
     seg: 'runs',    // History segment
     detail: null,   // { kind: 'runs' | 'routes', id }
     replay: null,   // side-by-side playback of one or two runs
+    headingUp: store.get('headingUp', true), // turn the map to face the way you're going while on the Run tab
+    voiceOn: store.get('voice', true),       // spoken turn cues
     tokensOn: store.get('tokens', true),   // checkpoint tokens while following a route
     loopDist: store.get('loopDist', null), // loop generator target, in the current units
     me: null,       // last GPS fix
@@ -218,7 +220,6 @@
   /* ---------- Map ---------- */
   const startView = store.get('view', { c: [25, 0], z: 2 });
   const map = L.map('map', { zoomControl: false, attributionControl: false }).setView(startView.c, startView.z);
-  L.control.attribution({ position: 'topleft', prefix: false }).addTo(map);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19, crossOrigin: true,
     attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
@@ -230,15 +231,17 @@
   const layers = { plan: L.layerGroup(), run: L.layerGroup(), history: L.layerGroup() };
   const meLayer = L.layerGroup().addTo(map);
   let followMe = false;
-  map.on('dragstart', () => { followMe = false; });
+  map.on('dragstart', () => { followMe = false; layoutMap(); }); // dragging hands the map back to you, north up
 
   const pair = p => [p[0], p[1]]; // run points carry time too; Leaflet wants bare [lat, lng]
   function drawLine(group, pts, o = {}) {
     if (pts.length < 2) return [];
     pts = pts.map(pair);
-    const dark = isDark();
-    const casing = L.polyline(pts, { color: dark ? '#000' : '#fff', weight: 9, opacity: dark ? .55 : .9, interactive: false }).addTo(group);
-    const line = L.polyline(pts, { color: o.color || (dark ? '#FF5A2E' : ACCENT), weight: 5, dashArray: o.dashed ? '1 10' : null, interactive: false }).addTo(group);
+    // Every line is solid with a casing of the opposite tone, so it reads on any map colour in either theme.
+    // "under" is a route shown beneath your own line: black (light theme) or white (dark theme).
+    const dark = isDark(), under = o.under;
+    const casing = L.polyline(pts, { color: under && dark ? '#000' : '#fff', weight: under ? 9 : 11, opacity: 1, interactive: false }).addTo(group);
+    const line = L.polyline(pts, { color: under ? (dark ? '#fff' : INK) : (dark ? '#FF5A2E' : ACCENT), weight: under ? 4 : 6, interactive: false }).addTo(group);
     return [casing, line];
   }
   function dot(group, ll, kind) {
@@ -279,6 +282,132 @@
     return out.filter(Boolean);
   };
 
+  /* ---------- Heading-up map ---------- */
+  const bearingTo = (a, b) => {
+    const y = Math.sin(rad(b[1] - a[1])) * Math.cos(rad(b[0]));
+    const x = Math.cos(rad(a[0])) * Math.sin(rad(b[0])) - Math.sin(rad(a[0])) * Math.cos(rad(b[0])) * Math.cos(rad(b[1] - a[1]));
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  };
+  const turnBetween = (from, to) => ((to - from + 540) % 360) - 180; // signed change of direction, -180..180
+  const wrapEl = $('.mapwrap'), mapEl = $('#map');
+  let heading = null, headAnchor = null, mapRot = 0, mapBig = false;
+
+  /** The way you're moving: the phone's GPS course when it has one, else the line from where you were 10 m ago. */
+  function updateHeading(pos, ll) {
+    let h = null;
+    if (Number.isFinite(pos.coords.heading) && pos.coords.speed > 0.8) h = pos.coords.heading;
+    else if (headAnchor && dist(headAnchor, ll) >= 10) h = bearingTo(headAnchor, ll);
+    if (!headAnchor || dist(headAnchor, ll) >= 10) headAnchor = ll;
+    if (h != null) heading = heading == null ? h : (heading + turnBetween(heading, h) * 0.6 + 360) % 360;
+  }
+  const rotating = () => state.headingUp && state.tab === 'run' && heading != null && followMe;
+  /**
+   * Heading-up is done by turning the whole map element. To keep the corners covered while it turns,
+   * the element becomes a square as wide as the visible area's diagonal, centred on it.
+   */
+  function layoutMap() {
+    const on = rotating();
+    if (on !== mapBig) {
+      const centre = map.getCenter(), w = wrapEl.clientWidth, h = wrapEl.clientHeight, side = Math.ceil(Math.hypot(w, h));
+      Object.assign(mapEl.style, on
+        ? { inset: 'auto', width: `${side}px`, height: `${side}px`, left: `${(w - side) / 2}px`, top: `${(h - side) / 2}px` }
+        : { inset: '', width: '', height: '', left: '', top: '' });
+      mapBig = on;
+      document.body.classList.toggle('heading-up', on);
+      map.invalidateSize({ pan: false });
+      map.setView(centre, map.getZoom(), { animate: false });
+    }
+    const want = on ? (360 - heading) % 360 : 0;
+    mapRot += turnBetween(((mapRot % 360) + 360) % 360, want); // always turn the short way round
+    mapEl.style.transform = mapRot % 360 ? `rotate(${mapRot}deg)` : '';
+    mapEl.style.setProperty('--unrot', `${-mapRot}deg`);         // labels on the map stay upright
+    const btn = $('#compass'); if (btn) btn.setAttribute('aria-pressed', state.headingUp);
+  }
+  new ResizeObserver(() => { if (mapBig) { mapBig = false; layoutMap(); } }).observe(wrapEl);
+  /** In heading-up, sit below centre so more of what's ahead is on screen. */
+  function viewCentre(ll) {
+    if (!rotating()) return ll;
+    const k = wrapEl.clientHeight * 0.2, p = map.project(ll);
+    return map.unproject(p.add([Math.sin(rad(heading)) * k, -Math.cos(rad(heading)) * k]));
+  }
+
+  /* ---------- Turn cues ---------- */
+  let guide = null;
+  /** The followed route as points every 10 m, with the places where it changes direction by 40° or more. */
+  function buildGuide(line) {
+    const pts = [{ ll: [line[0][0], line[0][1]], d: 0 }];
+    let acc = 0, next = 10;
+    for (let i = 1; i < line.length; i++) {
+      const a = line[i - 1], b = line[i], d = dist(a, b);
+      while (d > 0 && acc + d >= next) {
+        const f = (next - acc) / d;
+        pts.push({ ll: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], d: next });
+        next += 10;
+      }
+      acc += d;
+    }
+    const turns = [], ang = i => Math.abs(pts[i].ang || 0);
+    for (let i = 3; i < pts.length - 3; i++) pts[i].ang = turnBetween(bearingTo(pts[i - 3].ll, pts[i].ll), bearingTo(pts[i].ll, pts[i + 3].ll));
+    for (let i = 3; i < pts.length - 3; i++) {
+      if (ang(i) < 40 || ang(i) < ang(i - 1) || ang(i) <= ang(i + 1)) continue; // keep the sharpest point of each bend
+      const prev = turns.at(-1);
+      if (prev && pts[i].d - prev.d < 30) { if (ang(i) > Math.abs(prev.ang)) turns[turns.length - 1] = { d: pts[i].d, ang: pts[i].ang }; }
+      else turns.push({ d: pts[i].d, ang: pts[i].ang });
+    }
+    return { pts, turns, total: acc, prog: 0, off: false, said: new Set() };
+  }
+  /** Find how far along the route you are. Looks just ahead first, so loops and out-and-backs don't jump. */
+  function advanceGuide(g, ll) {
+    let best = null;
+    const scan = (lo, hi) => { for (const p of g.pts) { if (p.d < lo || p.d > hi) continue; const dd = dist(p.ll, ll); if (!best || dd < best.dd) best = { dd, d: p.d }; } };
+    scan(g.prog - 30, g.prog + 200);
+    if (!best || best.dd > 40) { best = null; scan(0, g.total); }
+    g.off = !best || best.dd > 40;
+    if (!g.off) g.prog = best.d;
+  }
+  const turnName = a => Math.abs(a) > 165 ? 'Turn around' : `${Math.abs(a) < 65 ? 'Bear' : Math.abs(a) < 125 ? 'Turn' : 'Sharp'} ${a < 0 ? 'left' : 'right'}`;
+  function cueDist(m, spoken) {
+    if (state.units === 'mi') {
+      if (m < 300) { const ft = Math.max(50, Math.round(m * 3.28084 / 50) * 50); return spoken ? `${ft} feet` : `${ft}${NBSP}ft`; }
+      const mi = (m / 1609.344).toFixed(1); return spoken ? `${mi} miles` : `${mi}${NBSP}mi`;
+    }
+    if (m < 1000) { const r = Math.max(10, Math.round(m / 10) * 10); return spoken ? `${r} metres` : `${r}${NBSP}m`; }
+    const km = (m / 1000).toFixed(1); return spoken ? `${km} kilometres` : `${km}${NBSP}km`;
+  }
+  function speak(text) {
+    if (!state.voiceOn || !('speechSynthesis' in window)) return;
+    try { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(text), { rate: 1.05 })); } catch { /* no voice */ }
+  }
+  const sayOnce = (g, key, text, buzz) => { if (g.said.has(key)) return; g.said.add(key); speak(text); if (buzz) navigator.vibrate?.(buzz); };
+  /** What to do next, as words and an arrow, and speak it at the right moments. */
+  function updateCue() {
+    const el = $('#cue'), r = state.run, g = guide;
+    const show = r && !r.paused && g && state.tab === 'run';
+    let text = '', angle = null;
+    if (show) {
+      const left = g.total - g.prog, turn = g.turns.find(t => t.d > g.prog - 5);
+      if (g.off) { text = 'Off route'; sayOnce(g, 'off', 'Off route', [300]); }
+      else {
+        if (g.said.delete('off')) speak('Back on route');
+        if (!turn) {
+          text = left <= 20 ? 'Finish' : `Finish in ${cueDist(left)}`;
+          if (left <= 20) sayOnce(g, 'end', 'Route complete', [120, 80, 120]);
+        } else {
+          const gap = turn.d - g.prog, name = turnName(turn.ang);
+          angle = turn.ang;
+          text = gap <= 20 ? name : `${name} in ${cueDist(gap)}`;
+          if (gap <= 20) sayOnce(g, `${turn.d}:now`, name, turn.ang < 0 ? [80, 60, 80] : [220]);   // two buzzes left, one long right
+          else if (gap <= 90 && gap > 35) sayOnce(g, `${turn.d}:soon`, `In ${cueDist(gap, true)}, ${name.toLowerCase()}`);
+        }
+      }
+    }
+    el.hidden = !text;
+    $('#cueText').textContent = text;
+    $('#cueArrow').style.visibility = angle == null ? 'hidden' : 'visible';
+    if (angle != null) $('#cueArrow').style.rotate = `${Math.max(-150, Math.min(150, angle))}deg`;
+    $('#pCue').textContent = text;
+  }
+
   /* ---------- Location ---------- */
   let watchId = null, centreOnFix = false;
   function startGeo() {
@@ -292,12 +421,18 @@
     state.me = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy };
     state.geo = 'ready';
     const ll = [state.me.lat, state.me.lng];
+    updateHeading(pos, ll);
     meLayer.clearLayers();
     L.circle(ll, { radius: state.me.acc, stroke: false, fillColor: ME, fillOpacity: .12, interactive: false }).addTo(meLayer);
-    L.circleMarker(ll, { radius: 7, color: '#fff', weight: 3, fillColor: ME, fillOpacity: 1, interactive: false }).addTo(meLayer);
+    L.marker(ll, {
+      icon: L.divIcon({ className: 'me', html: `${heading == null ? '' : `<i style="rotate:${heading.toFixed(0)}deg"></i>`}<b></b>`, iconSize: [44, 44] }),
+      interactive: false, keyboard: false, zIndexOffset: 2000,
+    }).addTo(meLayer);
     if (centreOnFix || (first && map.getZoom() < 5)) { map.setView(ll, Math.max(map.getZoom(), 16)); centreOnFix = false; }
-    else if (followMe && state.tab === 'run') map.panTo(ll);
+    else if (followMe && state.tab === 'run') { layoutMap(); map.panTo(viewCentre(ll)); }
     trackFix(pos);
+    if (guide && state.run && !state.run.paused) advanceGuide(guide, ll);
+    updateCue();
     if (first) render(); else updateGpsLine();
   }
   function onGeoError(err) {
@@ -308,8 +443,8 @@
     else toast('Location is off for this site. Allow it in your browser settings.');
   }
   function locate() {
-    followMe = true;
-    if (state.me) map.setView([state.me.lat, state.me.lng], Math.max(map.getZoom(), 16));
+    followMe = true; layoutMap();
+    if (state.me) map.setView(viewCentre([state.me.lat, state.me.lng]), Math.max(map.getZoom(), 16));
     else { centreOnFix = true; if (state.geo === 'denied') state.geo = 'idle'; startGeo(); }
     if (state.geo === 'unsupported') toast('This browser can’t share your location.');
   }
@@ -454,14 +589,15 @@
   function startRun() {
     state.run = { started: Date.now(), before: 0, resumedAt: Date.now(), paused: false, seg: 0, points: [], distance: 0, routeName: state.follow?.name || null,
       routeId: state.follow?.id || null, ghostId: bestOf(effortsOf(state.follow?.id))?.id || null,
-      tokens: state.follow && state.tokensOn ? tokensAlong(state.follow.line) : null };
-    armSound();
+      tokens: state.follow && state.tokensOn ? tokensAlong(state.follow.line) : null, streak: 0, bestStreak: 0, score: 0 };
+    armSound(); speak('Run started'); // also unlocks the voice on phones, which need a tap first
     beginRunUi();
     followMe = true;
     if (state.me) map.setView([state.me.lat, state.me.lng], Math.max(map.getZoom(), 16));
   }
   function beginRunUi() {
     document.body.classList.add('running');
+    guide = state.follow ? buildGuide(state.follow.line) : null;
     clearInterval(ticker);
     ticker = setInterval(updateRunStats, 1000);
     holdScreen(!state.run.paused);
@@ -470,13 +606,13 @@
   function pauseRun() {
     const r = state.run;
     r.before = elapsedMs(r); r.paused = true;
-    holdScreen(false); saveRunDraft(true); render();
+    holdScreen(false); saveRunDraft(true); render(); updateCue();
   }
   function resumeRun() {
     const r = state.run;
     r.paused = false; r.resumedAt = Date.now(); r.seg++;
     followMe = true; armSound();
-    holdScreen(true); render();
+    holdScreen(true); render(); layoutMap(); updateCue();
   }
   function trackFix(pos) {
     const r = state.run;
@@ -507,8 +643,11 @@
   async function finishRun() {
     const r = state.run;
     const record = { id: uid(), started: r.started, duration: elapsedMs(r) / 1000, distance: r.distance, points: r.points, routeName: r.routeName, routeId: r.routeId || null,
-      tokens: r.tokens ? { got: r.tokens.filter(t => t.got).length, of: r.tokens.length } : null };
-    state.run = null; state.follow = null; trackLines = [];
+      tokens: r.tokens ? { got: r.tokens.filter(t => t.got).length, of: r.tokens.length, score: r.score || 0, bestStreak: r.bestStreak || 0 } : null };
+    const route = data.routes.find(x => x.id === r.routeId), before = bestOf(effortsOf(r.routeId));
+    const newBest = !!(route && before && record.distance >= route.distance * 0.9 && record.duration < before.duration);
+    state.run = null; state.follow = null; trackLines = []; guide = null;
+    try { speechSynthesis.cancel(); } catch { /* no voice */ }
     clearInterval(ticker); holdScreen(false); store.del('run');
     document.body.classList.remove('running');
     if (record.points.length < 2) {
@@ -517,12 +656,12 @@
     }
     await putItem('runs', record);
     state.tab = 'history'; state.seg = 'runs'; state.detail = { kind: 'runs', id: record.id };
-    showTab(); toast('Run saved');
+    showTab(); updateCue(); celebrate(record, newBest);
   }
   function drawRun() {
     const g = layers.run; g.clearLayers(); trackLines = [];
     if (state.follow) {
-      drawLine(g, state.follow.line, { color: isDark() ? '#fff' : INK, dashed: true });
+      drawLine(g, state.follow.line, { under: true });
       dot(g, state.follow.line[0], 'start');
     }
     if (state.run?.tokens) drawTokens(g, state.run.tokens);
@@ -555,6 +694,7 @@
     $('#pUnit').textContent = unit().label;
     $('#pTime').textContent = fmtDur(sec);
     if ($('#rTok')) $('#rTok').textContent = tokenCount(r);
+    $('#mini').textContent = miniText();
     const g = ghostText(r, sec * 1000);
     if ($('#ghostLine')) $('#ghostLine').textContent = g;
     $('#pGhost').textContent = g;
@@ -572,14 +712,29 @@
     endHold();
     pocket.hidden = true;
     $('.sheet').inert = $('.mapwrap').inert = false;
+    clickGuard = Date.now() + 600;
   }
-  function endHold() { clearTimeout(holdTimer); unlockBtn.classList.remove('holding'); }
+  function endHold() {
+    clearTimeout(holdTimer); holdDone = false;
+    unlockBtn.classList.remove('holding', 'ready');
+    $('span', unlockBtn).textContent = 'Hold to unlock';
+  }
+  // The screen only unlocks once the finger lifts, and stays covered a moment longer, so the release
+  // can't land on Pause or Lock screen underneath.
+  let holdDone = false, clickGuard = 0;
   unlockBtn.addEventListener('pointerdown', e => {
     e.preventDefault();
+    try { unlockBtn.setPointerCapture(e.pointerId); } catch { /* not supported */ }
     unlockBtn.classList.add('holding');
-    holdTimer = setTimeout(unlockScreen, 900);
+    holdTimer = setTimeout(() => {
+      holdDone = true;
+      unlockBtn.classList.add('ready');
+      $('span', unlockBtn).textContent = 'Release';
+      navigator.vibrate?.(40);
+    }, 900);
   });
-  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) unlockBtn.addEventListener(ev, endHold);
+  unlockBtn.addEventListener('pointerup', () => { if (holdDone) setTimeout(unlockScreen, 400); else endHold(); });
+  unlockBtn.addEventListener('pointercancel', endHold);
   unlockBtn.addEventListener('click', e => { if (e.detail === 0) unlockScreen(); }); // keyboard and screen readers
   pocket.addEventListener('contextmenu', e => e.preventDefault());
   function restoreRun() {
@@ -665,20 +820,23 @@
   }
   const tokenCount = r => r.tokens ? `${r.tokens.filter(t => t.got).length}/${r.tokens.length}` : '';
   let audio;
-  function chime() {
+  function tones(notes, gap, wave = 'triangle') {
     try {
       const t = audio.currentTime;
-      [880, 1320].forEach((freq, i) => {
-        const osc = audio.createOscillator(), gain = audio.createGain(), at0 = t + i * 0.09;
-        osc.frequency.value = freq;
-        gain.gain.setValueAtTime(0.0001, at0);
-        gain.gain.exponentialRampToValueAtTime(0.25, at0 + 0.01);
-        gain.gain.exponentialRampToValueAtTime(0.0001, at0 + 0.18);
+      notes.forEach((freq, i) => {
+        const osc = audio.createOscillator(), gain = audio.createGain(), t0 = t + i * gap;
+        osc.type = wave; osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(0.3, t0 + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + gap * 2.4);
         osc.connect(gain).connect(audio.destination);
-        osc.start(at0); osc.stop(at0 + 0.2);
+        osc.start(t0); osc.stop(t0 + gap * 2.5);
       });
     } catch { /* no sound available */ }
   }
+  /** Three rising notes; each step of a streak starts them a tone higher. */
+  const chime = streak => { const base = 660 * 2 ** (Math.min(streak - 1, 6) / 6); tones([base, base * 1.26, base * 1.5], 0.075); };
+  const fanfare = () => tones([523, 659, 784, 1047, 784, 1047], 0.13);
   /** Sound has to be switched on from a tap, so do it when a run starts or resumes. */
   function armSound() { try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* ignore */ } }
   /** Pick up tokens within reach. Only the next few count, so a loop's far side isn't collected early. */
@@ -686,15 +844,62 @@
     if (!r.tokens) return;
     const first = r.tokens.findIndex(t => !t.got);
     if (first < 0) return;
-    let n = 0;
+    let n = 0, points = 0, where = null;
     for (let i = first; i < Math.min(r.tokens.length, first + 3); i++) {
-      if (!r.tokens[i].got && dist(r.tokens[i].ll, p) <= TOKEN_REACH) { r.tokens[i].got = true; n++; }
+      if (r.tokens[i].got || dist(r.tokens[i].ll, p) > TOKEN_REACH) continue;
+      // a streak is tokens taken in a row; skipping one starts it again
+      r.streak = r.tokens.slice(0, i).every(t => t.got) || r.tokens[i - 1]?.got ? (r.streak || 0) + 1 : 1;
+      r.bestStreak = Math.max(r.bestStreak || 0, r.streak);
+      const gained = 10 * Math.min(r.streak, 5);
+      r.score = (r.score || 0) + gained; points += gained;
+      r.tokens[i].got = true; where = r.tokens[i].ll; n++;
     }
     if (!n) return;
-    navigator.vibrate?.(n === 1 ? 60 : [60, 40, 60]);
-    chime(); drawRun(); updateRunStats();
+    navigator.vibrate?.(n === 1 ? [50, 40, 90] : [50, 40, 50, 40, 120]);
+    chime(r.streak); drawRun(); updateRunStats();
+    burst(where, points);
+    const all = r.tokens.every(t => t.got);
+    gamePop(`+${points}`, all ? 'All tokens!' : r.streak > 1 ? `Streak ×${r.streak}` : 'Checkpoint');
     const el = $('#rTok'); if (el) { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
-    if (r.tokens.every(t => t.got)) toast(`All ${r.tokens.length} tokens collected`);
+  }
+  /** Sparks flying out of a token as it's collected. */
+  function burst(ll, points) {
+    const sparks = Array.from({ length: 12 }, (_, i) => `<i style="--a:${i * 30}deg"></i>`).join('');
+    const m = L.marker(ll, { icon: L.divIcon({ className: 'burst', html: `${sparks}<b>+${points}</b>`, iconSize: [2, 2] }), interactive: false, keyboard: false, zIndexOffset: 3000 }).addTo(map);
+    setTimeout(() => m.remove(), 1200);
+  }
+  let popTimer;
+  function gamePop(big, small) {
+    const el = $('#pop');
+    el.innerHTML = `<b>${esc(big)}</b><span>${esc(small)}</span>`;
+    el.hidden = false; el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+    clearTimeout(popTimer); popTimer = setTimeout(() => { el.hidden = true; }, 1700);
+  }
+  /** The end-of-run screen: figures, tokens dropping in, confetti, and a fanfare. */
+  function celebrate(run, newBest) {
+    const t = run.tokens, el = $('#finish'), calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const colours = ['#D63A12', '#F5B301', '#0A7AFF', '#1FA85A'];
+    const confetti = calm ? '' : Array.from({ length: 70 }, (_, i) =>
+      `<i style="--x:${(Math.random() * 100).toFixed(1)}vw;--r:${Math.round(Math.random() * 720 - 360)}deg;--d:${(Math.random() * 0.9).toFixed(2)}s;--t:${(2.2 + Math.random() * 1.6).toFixed(2)}s;background:${colours[i % 4]}"></i>`).join('');
+    const coins = t ? Array.from({ length: Math.min(t.of, 30) }, (_, i) =>
+      `<i class="coin ${i < Math.round(t.got / t.of * Math.min(t.of, 30)) ? '' : 'missed'}" style="animation-delay:${(0.45 + i * 0.07).toFixed(2)}s"></i>`).join('') : '';
+    el.innerHTML = `
+      <div class="confetti" aria-hidden="true">${confetti}</div>
+      <div class="finish-card">
+        <p class="finish-kicker ${newBest ? 'gold' : ''}">${newBest ? 'New best on this route' : 'Run complete'}</p>
+        <p class="hero"><span>${fmtDist(run.distance)}</span> <span class="unit-plain">${unit().label}</span></p>
+        <dl class="pair">
+          <div><dd>${fmtDur(run.duration)}</dd><dt>Time</dt></div>
+          <div><dd>${fmtPace(run.duration / run.distance)}</dd><dt>Average pace</dt></div>
+        </dl>
+        ${t ? `<div class="coins" aria-hidden="true">${coins}</div>
+        <p class="finish-line">${t.got === t.of ? `All ${t.of} tokens` : `${t.got} of ${t.of} tokens`} · ${t.score} points${t.bestStreak > 1 ? ` · best streak ×${t.bestStreak}` : ''}</p>` : ''}
+        <button class="btn btn-primary" data-act="closeFinish">Done</button>
+      </div>`;
+    el.hidden = false;
+    $('.sheet').inert = $('.mapwrap').inert = true;
+    $('button', el).focus();
+    fanfare(); navigator.vibrate?.([80, 60, 80, 60, 240]);
   }
   const TOKEN_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5 2.1 4.400 4.800.6-3.500 3.300.9 4.700L12 15.700 7.700 18l.9-4.700L5.100 10l4.800-.6z"/></svg>';
   function drawTokens(group, tokens) {
@@ -804,9 +1009,8 @@
   }
   function drawReplay() {
     const g = layers.history, r = state.replay; g.clearLayers(); r.markers = [];
-    const ghostColor = isDark() ? '#fff' : INK;
     [...r.runs.keys()].reverse().forEach(k => {       // the ghost goes underneath
-      segments(r.runs[k].points).forEach(seg => drawLine(g, seg, k ? { color: ghostColor, dashed: true } : {}));
+      segments(r.runs[k].points).forEach(seg => drawLine(g, seg, k ? { under: true } : {}));
       r.efforts[k].rests.forEach(rest => L.marker(rest.ll, {
         icon: L.divIcon({ className: `mark rest ${k ? 'rest-ghost' : ''}`, html: fmtDur(rest.dur / 1000), iconSize: [44, 22] }), interactive: false, keyboard: false,
       }).addTo(g));
@@ -941,7 +1145,7 @@
   const stateView = ({ glyph, title, body, action }) => `
     <div class="state">${svg(glyph)}<h2>${title}</h2><p>${body}</p>
     ${action ? `<button class="btn btn-auto" data-act="${action.act}">${action.label}</button>` : ''}</div>`;
-  const hero = (m, id = '') => `<p class="hero"><span ${id && `id="${id}"`}>${fmtDist(m)}</span> <span class="unit">${unit().label}</span></p>`;
+  const hero = (m, id = '') => `<p class="hero"><span ${id && `id="${id}"`}>${fmtDist(m)}</span> <button class="unit" data-act="toggleUnits" aria-label="Distances in ${state.units === 'mi' ? 'miles' : 'kilometres'}. Switch to ${state.units === 'mi' ? 'kilometres' : 'miles'}">${unit().label}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4M8 15l4 4 4-4"/></svg></button></p>`;
 
   function viewPlan() {
     if (!plan.wps.length) return stateView({
@@ -997,13 +1201,22 @@
         </dl>
       </div>
       ${following}
-      ${state.follow && !r ? `<label class="row"><span>Checkpoint tokens</span><input class="switch" type="checkbox" role="switch" data-change="tokens" ${state.tokensOn ? 'checked' : ''}></label>` : ''}
+      ${state.follow && !r ? `<label class="row"><span>Spoken turn cues</span><input class="switch" type="checkbox" role="switch" data-change="voice" ${state.voiceOn ? 'checked' : ''}></label>` : ''}
+      ${state.follow && !r ? `<label class="row row-tight"><span>Checkpoint tokens</span><input class="switch" type="checkbox" role="switch" data-change="tokens" ${state.tokensOn ? 'checked' : ''}></label>` : ''}
       ${ghostLine}
       <div class="actions">${buttons}</div>
       <p class="foot center" id="gpsLine">${gpsText()}</p>
       ${r ? '' : '<p class="foot center">Keep this screen open while you run. Browsers stop GPS when the phone locks.</p>'}`;
   }
 
+  /** Tokens add up across runs: every 20 is a level. */
+  function levelCard() {
+    const total = data.runs.reduce((sum, x) => sum + (x.tokens?.got || 0), 0), level = 1 + Math.floor(total / 20), into = total % 20;
+    return `<div class="level">
+      <div class="head head-mid"><span class="title">Level ${level}</span><span class="value">${total} ${total === 1 ? 'token' : 'tokens'}</span></div>
+      <div class="bar" role="img" aria-label="${into} of 20 tokens towards level ${level + 1}"><i style="width:${into / 20 * 100}%"></i></div>
+      <p class="foot">${20 - into} more to reach level ${level + 1}. Collect tokens by running a saved route.</p></div>`;
+  }
   function viewHistory() {
     if (state.replay) return viewReplay();
     if (state.detail && currentDetail()) return viewDetail();
@@ -1027,7 +1240,7 @@
       ${items.length ? `<ul class="list">${rows}</ul>` : empty}
       <div class="actions"><button class="btn" data-act="importGpx">Import GPX</button></div>
       <div class="settings">
-        <div class="row"><span>Tokens collected</span><span class="value">${data.runs.reduce((sum, x) => sum + (x.tokens?.got || 0), 0)}</span></div>
+        ${levelCard()}
         <div class="row"><span>Distance units</span>
           <div class="seg seg-small" role="group" aria-label="Distance units">
             <button data-units="km" aria-pressed="${state.units === 'km'}">km</button>
@@ -1088,8 +1301,33 @@
       <p class="center"><button class="link" data-act="delete">Delete run</button></p>`;
   }
 
+  /* The panel can be pulled down to a slim bar with one line of figures, leaving the map most of the screen. */
+  const grab = $('#grab');
+  let sheetMin = false, grabY = null, grabDragged = false;
+  function miniText() {
+    const r = state.run;
+    if (state.tab === 'run') return r ? `${distText(r.distance)} · ${fmtDur(elapsedMs(r) / 1000)}` : 'Run';
+    if (state.tab === 'plan') return plan.legs.length ? distText(lineLength(planLine())) : 'Plan a route';
+    return 'History';
+  }
+  function setSheet(min) {
+    sheetMin = min;
+    document.body.classList.toggle('sheet-min', min);
+    grab.setAttribute('aria-expanded', !min);
+    grab.setAttribute('aria-label', min ? 'Show the panel' : 'Shrink the panel for a bigger map');
+    $('#mini').textContent = miniText();
+  }
+  grab.addEventListener('pointerdown', e => { grabY = e.clientY; grabDragged = false; try { grab.setPointerCapture(e.pointerId); } catch { /* not supported */ } });
+  grab.addEventListener('pointerup', e => {
+    if (grabY == null) return;
+    const dy = e.clientY - grabY; grabY = null;
+    if (Math.abs(dy) > 12) { grabDragged = true; setSheet(dy > 0); } // a drag sets it by direction; a tap toggles
+  });
+  grab.addEventListener('click', () => { if (grabDragged) grabDragged = false; else setSheet(!sheetMin); });
+
   function render() {
     document.body.dataset.tab = state.tab;
+    $('#mini').textContent = miniText();
     $('#view').innerHTML = { plan: viewPlan, run: viewRun, history: viewHistory }[state.tab]();
     document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', t.dataset.tab === state.tab));
     const chips = $('#chips');
@@ -1106,7 +1344,7 @@
     if (state.tab === 'plan') drawPlan();
     if (state.tab === 'run') { drawRun(); startGeo(); if (state.follow && !state.run) fitTo(state.follow.line); }
     if (state.tab === 'history') { if (state.replay) drawReplay(); else drawDetail(); }
-    render();
+    render(); layoutMap(); updateCue();
   }
   function go(tab) { stopReplay(); state.tab = tab; if (tab !== 'history') state.detail = null; showTab(); }
 
@@ -1129,6 +1367,19 @@
     runPlan() { state.follow = { name: 'your planned route', line: planLine(), distance: lineLength(planLine()) }; go('run'); },
     start: startRun, lock: lockScreen, pause: pauseRun, resume: resumeRun, finish: finishRun,
     unfollow() { state.follow = null; drawRun(); render(); },
+    headingUp() {
+      state.headingUp = !state.headingUp; store.set('headingUp', state.headingUp);
+      if (state.headingUp) followMe = true;
+      layoutMap();
+      if (state.headingUp && state.me) map.panTo(viewCentre([state.me.lat, state.me.lng]));
+      toast(state.headingUp ? 'Map turns to face the way you’re going' : 'Map stays north up');
+    },
+    toggleUnits() {
+      state.units = state.units === 'mi' ? 'km' : 'mi'; store.set('units', state.units);
+      showTab(); if (state.tab === 'plan' && plan.elev && $('#planElev')) $('#planElev').textContent = planElevText();
+      toast(`Distances in ${state.units === 'mi' ? 'miles' : 'kilometres'}`);
+    },
+    closeFinish() { $('#finish').hidden = true; $('#finish').innerHTML = ''; $('.sheet').inert = $('.mapwrap').inert = false; },
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
     importGpx: () => gpxPicker.click(),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
@@ -1164,6 +1415,7 @@
     },
   };
   document.addEventListener('click', e => {
+    if (Date.now() < clickGuard) return;
     const el = e.target.closest('button'); if (!el || el.disabled) return;
     if (el.dataset.act) return actions[el.dataset.act]?.();
     if (el.classList.contains('tab')) return go(el.dataset.tab);
@@ -1175,6 +1427,7 @@
   });
   document.addEventListener('change', async e => {
     const what = e.target.dataset.change;
+    if (what === 'voice') { state.voiceOn = e.target.checked; store.set('voice', state.voiceOn); if (state.voiceOn) speak('Voice cues on'); }
     if (what === 'tokens') { state.tokensOn = e.target.checked; store.set('tokens', state.tokensOn); drawRun(); }
     if (what === 'snap') { plan.snap = e.target.checked; store.set('plan', { wps: plan.wps, legs: plan.legs, snap: plan.snap, editId: plan.editId }); }
     if (what === 'rename') {

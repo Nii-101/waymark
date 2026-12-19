@@ -17,7 +17,7 @@ GPS and installing both need HTTPS, so host the folder on any static host (GitHu
 ## Features
 
 - **Plan:** tap to add points along real paths, drag points to move them, or ask for a loop of a given distance.
-- **Run:** distance, time, pace; pocket mode (black, touch-proof screen); a ghost of your best effort on a saved route; checkpoint tokens to collect every 400 m.
+- **Run:** distance, time, pace; a heading-up map with spoken turn cues and an off-route alert; pocket mode (black, touch-proof screen); a ghost of your best effort on a saved route; checkpoint tokens with streaks, points and levels.
 - **History:** elevation, splits and rests for each run; replay two efforts on the same route side by side; GPX import and export.
 
 ## What talks to the internet

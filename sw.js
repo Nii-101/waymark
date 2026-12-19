@@ -1,5 +1,5 @@
 /* Waymark service worker: app shell works offline; map tiles you've already seen are kept. */
-const SHELL = 'waymark-shell-v1';
+const SHELL = 'waymark-shell-v2';
 const TILES = 'waymark-tiles-v1';
 const MAX_TILES = 600;
 const PRECACHE = [
@@ -32,7 +32,7 @@ async function cacheFirst(req, cacheName, limit) {
 async function networkFirst(req) {
   const cache = await caches.open(SHELL);
   try {
-    const res = await fetch(req);
+    const res = await fetch(req, { cache: 'no-cache' }); // always check for a newer version, so updates show up at once
     if (res.ok) cache.put(req, res.clone());
     return res;
   } catch (err) {
