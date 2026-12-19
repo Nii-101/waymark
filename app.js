@@ -599,7 +599,7 @@
     navigator.geolocation.clearWatch(watchId); watchId = null;
     state.geo = 'denied';
     if (state.tab === 'run') render();
-    else toast('Location is off for this site. Allow it in your browser settings.');
+    else toast('Location is off. Allow it in browser settings.');
   }
   function locate() {
     followMe = true; cameraKey = '';
@@ -645,11 +645,11 @@
   async function legBetween(a, b) {
     if (!plan.snap) return [a, b];
     if (!navigator.onLine) {
-      if (!offlineNoted) { toast('You’re offline. Points join with straight lines.'); offlineNoted = true; }
+      if (!offlineNoted) { toast('Offline: straight lines only.'); offlineNoted = true; }
       return [a, b];
     }
     try { return await routeLeg(a, b); }
-    catch { toast('Couldn’t find a path there. Joined with a straight line.'); return [a, b]; }
+    catch { toast('No path there. Used a straight line.'); return [a, b]; }
   }
   async function addPoint(ll) {
     snapshot();
@@ -818,7 +818,7 @@
     document.body.classList.remove('running');
     if (record.points.length < 2) {
       drawRun(); render();
-      return toast(`${SPORTS[record.sport].Noun} not saved. No GPS points were recorded.`);
+      return toast('Not saved: no GPS points.');
     }
     const tokensBefore = data.runs.reduce((sum, x) => sum + (x.tokens?.got || 0), 0), tokensNow = tokensBefore + (record.tokens?.got || 0);
     if (Math.floor(tokensNow / 20) > Math.floor(tokensBefore / 20)) levelUp = { from: 1 + Math.floor(tokensBefore / 20), to: 1 + Math.floor(tokensNow / 20), total: tokensNow };
@@ -917,7 +917,7 @@
     state.tab = 'run';
     beginRunUi(); showTab();
     fitTo(state.run.points);
-    toast(`${SPORTS[state.sport].Noun} restored. Resume when you’re ready.`);
+    toast(`${SPORTS[state.sport].Noun} restored`);
   }
 
   /* ---------- Loop generator ---------- */
@@ -941,11 +941,11 @@
     if (fitBusy || plan.wps.length < 2) return;
     const v = parseFloat(String($('#fitDist')?.value).replace(',', '.'));
     if (v > 0) state.fitDist = v;
-    if (!(v >= 0.5 && v <= 100)) return toast('Enter a distance between 0.5 and 100.');
+    if (!(v >= 0.5 && v <= 100)) return toast('Enter 0.5 to 100.');
     if (!navigator.onLine) return toast('Resizing needs a connection.');
     const pins = plan.wps.slice();
     if (planClosed()) pins[pins.length - 1] = pins[0]; else pins.push(pins[0]);       // always a loop back to the start
-    if (pins.length > 10) return toast('Resizing works with up to 9 points. Remove a few and try again.');
+    if (pins.length > 10) return toast('Resize takes up to 9 points.');
     const target = v * unit().m, origin = pins[0];
     const scaled = k => pins.map(p => [origin[0] + (p[0] - origin[0]) * k, origin[1] + (p[1] - origin[1]) * k]);
     fitBusy = true; render();
@@ -971,20 +971,20 @@
       toast(`Resized to ${distText(best.len)}`);
     } catch {
       fitBusy = false; render();
-      toast('Couldn’t find paths for that size. Try another distance, or move a point.');
+      toast('No fit at that size. Try another distance.');
     }
   }
   // What each planning tool does, shown from the ? button on the map.
   const PLAN_HELP = [
-    ['Tap the map', 'Adds a point. The route follows paths to it.'],
-    ['Drag a point', 'Moves it, and the route re-routes around it.'],
-    ['Undo', 'Takes back your last change.'],
-    ['Out and back', 'Adds the return trip along the same way.'],
-    ['Close loop', 'Finds a different way back to the start.'],
-    ['Get a loop', 'Finds a round trip of the distance you pick, starting and ending where you are.'],
-    ['Resize to', 'Pin a rough shape around an area, then stretch or shrink it into a loop of the distance you want.'],
-    ['Follow paths', 'Off draws straight lines between points.'],
-    ['Run or Ride', 'Chooses footpaths or roads and cycleways.'],
+    ['Tap the map', 'Adds a point.'],
+    ['Drag a point', 'Moves it.'],
+    ['Undo', 'Takes back the last change.'],
+    ['Out and back', 'Returns the same way.'],
+    ['Close loop', 'Returns a different way.'],
+    ['Get a loop', 'A round trip of the distance you pick, from here.'],
+    ['Resize to', 'Stretches or shrinks your shape to the distance you set.'],
+    ['Follow paths', 'Off: straight lines.'],
+    ['Run or Ride', 'Footpaths, or roads and cycleways.'],
   ];
 
   async function suggestLoop(again) {
@@ -1022,7 +1022,7 @@
       toast(`Found a ${distText(best.len)} loop`);
     } catch {
       loopBusy = false; render();
-      toast('Couldn’t find a loop there. Move the map to somewhere with paths and try again.');
+      toast('No loop found here. Try where there are more paths.');
     }
   }
 
@@ -1249,7 +1249,7 @@
             <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></button>
           <button class="type-note" data-act="typeNote" ${note ? 'hidden' : ''}>or type it</button>` : ''}
         </div>
-        <textarea class="note" rows="1" data-change="note" aria-label="Note" placeholder="How it went: legs, weather, anything" ${note || !Recognition ? '' : 'hidden'}>${esc(note)}</textarea>
+        <textarea class="note" rows="1" data-change="note" aria-label="Note" placeholder="Legs, weather, anything" ${note || !Recognition ? '' : 'hidden'}>${esc(note)}</textarea>
         <p class="foot log-hint" role="status"></p>
       </div>`;
   }
@@ -1323,9 +1323,9 @@
       if (e.error === 'no-speech' || e.error === 'aborted') return;        // silence: keep listening
       voice.on = false;
       hint.textContent = e.error === 'not-allowed' || e.error === 'service-not-allowed'
-        ? 'The microphone is off for this site. Allow it in your browser settings, or type your note.'
-        : e.error === 'network' ? 'Speech needs a connection right now. You can type your note.'
-        : 'Couldn’t hear that. Tap the mic to try again, or type your note.';
+        ? 'Mic is off. Allow it in browser settings, or type.'
+        : e.error === 'network' ? 'Speech needs a connection. Type it instead.'
+        : 'Didn’t catch that. Try again or type.';
     };
     rec.onend = () => {
       voice.base = box.value.trim();                                         // keep what was heard so far
@@ -1336,13 +1336,13 @@
       if (typeBtn) typeBtn.hidden = !!box.value;
       if (!box.value) box.hidden = true;
       fitFinish();
-      if (hint.textContent === 'Tap the button again when you’re done.') hint.textContent = '';
+      if (hint.textContent === 'Tap again to stop.') hint.textContent = '';
       saveLog(id, { note: box.value.trim() });
     };
-    try { rec.start(); } catch { hint.textContent = 'Couldn’t start listening. You can type your note.'; voice = null; return; }
+    try { rec.start(); } catch { hint.textContent = 'Couldn’t listen. Type it instead.'; voice = null; return; }
     btn.setAttribute('aria-pressed', 'true');
     label.textContent = 'Listening…';
-    hint.textContent = 'Tap the button again when you’re done.';
+    hint.textContent = 'Tap again to stop.';
     navigator.vibrate?.(20);
   }
 
@@ -1471,7 +1471,7 @@
         stopReplay(); state.tab = 'history'; state.seg = 'routes'; state.detail = { kind: 'routes', id: route.id };
         if (!quiet) { showTab(); toast('Route imported'); }
       }
-    } catch { toast(`Couldn’t read ${file.name ? `“${file.name.slice(0, 30)}”` : 'that file'}. Choose a GPX file with a track or route in it.`); }
+    } catch { toast(`Couldn’t read ${file.name ? `“${file.name.slice(0, 30)}”` : 'that file'}. It needs a GPX track or route.`); }
   }
   // The file picker. Two things matter on iPhone, above all in the home-screen app:
   //  - no "accept" filter: iOS has no file type for .gpx, so a filter leaves every GPX file greyed out;
@@ -1595,7 +1595,7 @@
           ${line('Stops', e => e.rests.length)}
         </tbody>
       </table>
-      ${two ? '' : '<p class="foot">Run a saved route more than once to race your earlier efforts here.</p>'}`;
+      ${two ? '' : '<p class="foot">Run a route twice to compare efforts.</p>'}`;
   }
 
   /* ---------- History ---------- */
@@ -1696,7 +1696,7 @@
       <dl class="help">${PLAN_HELP.map(([term, what]) => `<div><dt>${term}</dt><dd>${what}</dd></div>`).join('')}</dl>`;
     if (loopBusy && !plan.wps.length) return `
       <div class="head"><div>${skel('150px', 54)}<p>${skel('210px', 16)}</p><p>${skel('170px', 16)}</p></div></div>
-      <p class="muted" role="status">Finding a loop of about ${loopTarget()}${NBSP}${unit().label}…</p>
+      <p class="muted" role="status">Finding a ${loopTarget()}${NBSP}${unit().label} loop…</p>
       <div class="actions">${skel('100%', 48, 'skel-pill')}</div>`;
     // Nothing drawn yet: the two ways to start, the one with a button last (nearest the thumb).
     if (!plan.wps.length) return sportSeg() + `
@@ -1720,7 +1720,7 @@
     const d = lineLength(planLine()), ready = plan.legs.length > 0;
     return `
       <div class="head">
-        <div>${hero(d)}<p class="muted">${ready ? estimate(d) : 'Tap the map to add the next point.'}</p>${ready ? `<p class="muted" id="planElev">${planElevText()}</p>` : ''}</div>
+        <div>${hero(d)}<p class="muted">${ready ? estimate(d) : 'Tap the next point.'}</p>${ready ? `<p class="muted" id="planElev">${planElevText()}</p>` : ''}</div>
         <button class="link" data-act="clear">Clear</button>
       </div>
       ${sportSeg()}
@@ -1740,11 +1740,11 @@
     const r = state.run;
     if (!r && state.geo === 'denied') return stateView({
       glyph: 'pin', title: 'Location is off',
-      body: 'Allow location for this site in your browser settings, then try again.',
+      body: 'Allow it in browser settings.',
       action: { act: 'retryGeo', label: 'Try again' },
     });
     if (!r && state.geo === 'unsupported') return stateView({
-      glyph: 'pin', title: 'This browser can’t share location', body: 'You can still plan routes and export them.',
+      glyph: 'pin', title: 'No location on this browser', body: 'You can still plan and export routes.',
     });
     // Before the start there is nothing to measure, so the panel says what you are about to do instead of showing zeros.
     if (!r) {
@@ -1754,11 +1754,11 @@
       <div class="ready">
         <p class="ready-kicker">${f ? 'Following' : 'No route'}</p>
         <h2 class="ready-title">${f ? esc(f.name) : `Free ${S.noun}`}</h2>
-        <p class="muted">${f ? `${distText(f.distance)}${best ? ` · Your best ${fmtDur(best.duration)}` : ''}` : 'Distance and climb are measured as you go.'}</p>
+        <p class="muted">${f ? `${distText(f.distance)}${best ? ` · Your best ${fmtDur(best.duration)}` : ''}` : 'Measured as you go.'}</p>
         <p class="foot center ${state.geo !== 'ready' ? 'finding' : ''}" id="gpsLine" ${gpsQuiet() ? 'hidden' : ''}>${gpsText()}</p>
         <button class="link" data-act="${f ? 'unfollow' : 'goPlan'}">${f ? 'Remove route' : 'Pick a route'}</button>
       </div>
-      <p class="foot center ready-note">Keep the screen on while you’re out. Use Lock screen for your pocket.</p>
+      <p class="foot center ready-note">Keep the screen on. Lock it for your pocket.</p>
       <div class="actions"><button class="btn btn-primary" data-act="start">${S.start}</button></div>`;
     }
     const sec = r ? elapsedMs(r) / 1000 : 0;
@@ -1818,8 +1818,8 @@
         <span class="lead"><span class="name">${esc(x.name)}</span><br><span class="foot">Saved ${fmtDay(x.created)}</span></span>
         <span class="value">${distText(x.distance)}</span>${svg('right')}</button></li>`).join('');
     const empty = runs
-      ? stateView({ glyph: 'watch', title: 'Nothing tracked yet', body: 'Runs and rides you track are listed here.', action: { act: 'goRun', label: 'Start tracking' } })
-      : stateView({ glyph: 'route', title: 'No routes yet', body: 'Routes you save are listed here.', action: { act: 'goPlan', label: 'Plan a route' } });
+      ? stateView({ glyph: 'watch', title: 'No activities yet', body: 'Your runs and rides show up here.', action: { act: 'goRun', label: 'Start tracking' } })
+      : stateView({ glyph: 'route', title: 'No routes yet', body: 'Saved routes show up here.', action: { act: 'goPlan', label: 'Plan a route' } });
     // The level and the switch stay put; only the list below them changes.
     return `
       ${levelCard()}
@@ -1877,7 +1877,7 @@
     updateChanged();
   }
   function reloadApp() {
-    if (state.run) return toast('Finish your run first, then reload.');
+    if (state.run) return toast('Finish your run first.');
     location.reload();
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - update.checkedAt > 5 * 60000) checkForUpdate(); });
@@ -1908,7 +1908,7 @@
         </div>
         ${ready ? `<div class="about-new">
           <button class="btn btn-primary" data-act="reloadApp">Reload to update</button>
-          <p class="foot">Takes a moment. Your runs, routes and settings are kept.</p>
+          <p class="foot">Your runs, routes and settings stay.</p>
         </div>` : ''}
       </div>`;
   }
@@ -1928,14 +1928,14 @@
           <div class="seg seg-small" role="group" aria-label="Appearance">
             ${['auto', 'light', 'dark'].map(t => `<button data-theme-set="${t}" aria-pressed="${state.theme === t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}
           </div></div>
-        ${toggle('Turn the map to face ahead', 'headingUp', state.headingUp)}
+        ${toggle('Map faces ahead', 'headingUp', state.headingUp)}
         ${toggle('Spoken turn cues', 'voice', state.voiceOn)}
         ${toggle('Checkpoint tokens', 'tokens', state.tokensOn)}
       </div>
       <div class="settings"><div class="row"><span>How Waymark works</span><button class="btn btn-auto btn-small" data-act="showIntro">Show intro</button></div></div>
       ${update.status === 'ready' ? '' : aboutBlock()}
       <p class="foot">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, drawn from <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> data served by <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
-      <p class="foot">Runs, rides and routes are kept on this device only. Clearing this site’s data in your browser removes them, so export anything you want to keep.</p>`;
+      <p class="foot">Everything is stored on this device only. Export what you want to keep.</p>`;
   }
   function viewDetail() {
     const item = currentDetail(), back = `<button class="back" data-act="back">${svg('left')}History</button>`;
@@ -2099,7 +2099,7 @@
     chips.hidden = state.tab !== 'plan';
     for (const c of chips.querySelectorAll('[data-act="undo"], [data-act="outback"], [data-act="loop"]')) c.hidden = !plan.wps.length; // the ? stays
     // A tool that can't act right now stays tappable and says why, instead of going dead without a reason.
-    const few = 'Add at least two points first.', closed = planClosed() ? 'This route already ends where it starts.' : '';
+    const few = 'Add two points first.', closed = planClosed() ? 'Already ends at the start.' : '';
     const why = { undo: plan.undo.length ? '' : 'Nothing to undo yet.', outback: plan.legs.length ? closed : few, loop: plan.wps.length > 1 ? closed : few };
     for (const [act, reason] of Object.entries(why)) {
       const chip = $(`[data-act="${act}"]`, chips);
@@ -2148,7 +2148,7 @@
       if (state.headingUp) followMe = true;
       cameraKey = '';
       if (state.headingUp && state.me) goTo([state.me.lat, state.me.lng]); else layoutMap();
-      toast(state.headingUp ? 'Map turns to face the way you’re going' : 'Map stays north up');
+      toast(state.headingUp ? 'Map faces ahead' : 'North up');
     },
     toggleUnits() {
       state.units = state.units === 'mi' ? 'km' : 'mi'; store.set('units', state.units);
@@ -2306,10 +2306,10 @@
 
   /* ---------- First open: pick an activity, see the ways to make a route, see how a run goes ---------- */
   const WAYS = [
-    ['draw', 'route', 'Draw it', 'Tap the map point by point. The route follows paths between your taps.', 'Draw my first route'],
-    ['loop', 'loop', 'Get a loop', 'Give a distance and get a loop that starts and ends where you are.', 'Find me a loop'],
-    ['gpx', 'file', 'Bring a GPX file', 'Use a route from another app or a watch.', 'Choose a file'],
-    ['free', 'go', 'Just go', 'Start with no route. It measures as you move, and you can keep it as a route.', 'Take me to Start'],
+    ['draw', 'route', 'Draw it', 'Tap points on the map.', 'Draw my first route'],
+    ['loop', 'loop', 'Get a loop', 'A round trip of any distance.', 'Find me a loop'],
+    ['gpx', 'file', 'Bring a GPX file', 'From another app or watch.', 'Choose a file'],
+    ['free', 'go', 'Just go', 'No route. It measures as you move.', 'Take me to Start'],
   ];
   const WAY_ICONS = {
     route: ICON_ROUTE,
@@ -2324,17 +2324,17 @@
     const el = $('#welcome'), verb = state.sport === 'ride' ? 'ride' : 'run';
     const pick = (attr, value, on, inner, cls = 'w-pick') => `<button class="${cls}" ${attr}="${value}" aria-pressed="${on}">${inner}</button>`;
     const steps = [
-      { title: 'What are you here to do?', body: 'You can switch any time.',
+      { title: 'What are you here to do?', body: '',
         main: `<div class="w-two">${['run', 'ride'].map(k => pick('data-wsport', k, state.sport === k, `${sportIcon(k)}<span>${SPORTS[k].Noun}</span>`, 'w-pick w-big')).join('')}</div>
           <div class="w-line"><span>Distances in</span><div class="w-units">${['km', 'mi'].map(u => pick('data-wunits', u, state.units === u, u === 'km' ? 'Kilometres' : 'Miles', 'w-unit')).join('')}</div></div>` },
-      { title: 'How do you want to make a route?', body: 'Pick one to start. The rest stay a tap away.',
+      { title: 'How do you want to make a route?', body: '',
         main: `<div class="w-ways">${WAYS.map(([k, ic, name, what]) => pick('data-way', k, welcome.way === k, `${wIcon(ic)}<span><b>${name}</b><br>${what}</span>`)).join('')}</div>` },
       { title: `How a ${verb} goes`, body: '',
         main: `<ol class="w-flow">
-          <li><b>Follow it</b><span>Turn cues on screen and out loud, with the map turned the way you face.</span></li>
-          <li><b>Collect tokens</b><span>Gold tokens sit along the route, more of them where it gets hard.</span></li>
-          <li><b>Lock it</b><span>Lock the screen for your pocket. Hold to unlock.</span></li>
-          <li><b>Finish</b><span>Get a card to share, log how it felt, and race your earlier times on the same route.</span></li>
+          <li><b>Follow it</b><span>Turn cues, on screen and spoken.</span></li>
+          <li><b>Collect tokens</b><span>Grab gold tokens along the route.</span></li>
+          <li><b>Lock it</b><span>Pocket-safe. Hold to unlock.</span></li>
+          <li><b>Finish</b><span>Share a card, log it, race your best next time.</span></li>
         </ol>` },
     ];
     const st = steps[welcome.step], last = welcome.step === steps.length - 1;
@@ -2379,12 +2379,12 @@
     const el = $('#coach'); let text = '';
     if (state.coach && state.tab === 'plan' && !state.planHelp) {
       const n = plan.wps.length;
-      if (state.coach === 'loop') text = n ? 'Not the one? Try Another loop. Happy? Save it or run it.' : loopBusy ? '' : 'Pick a distance below, then tap Find a loop.';
-      else text = n === 0 ? 'Tap the map where your route starts.'
-        : n === 1 ? 'Now tap where you want to go next.'
-        : planClosed() ? 'That’s a route. Save it, or press the run button.'
-        : n === 2 ? 'It follows the paths. Keep tapping, or drag a point to move it.'
-        : 'End it with Close loop or Out and back, then save it.';
+      if (state.coach === 'loop') text = n ? 'Save it, run it, or try Another loop.' : loopBusy ? '' : 'Pick a distance, then Find a loop.';
+      else text = n === 0 ? 'Tap your start on the map.'
+        : n === 1 ? 'Tap the next point.'
+        : planClosed() ? 'Done. Save it or run it.'
+        : n === 2 ? 'Keep tapping. Drag a point to move it.'
+        : 'Finish with Close loop or Out and back.';
     } else if (state.coach && state.tab !== 'plan' && plan.wps.length > 1) state.coach = null; // they moved on with a route: done
     el.hidden = !text;
     if (text && $('#coachText').textContent !== text) { $('#coachText').textContent = text; el.classList.remove('in'); void el.offsetWidth; el.classList.add('in'); }
@@ -2395,7 +2395,7 @@
     try {
       [data.routes, data.runs] = await Promise.all([db.all('routes'), db.all('runs')]);
       data.routes.sort(byNewest.routes); data.runs.sort(byNewest.runs);
-    } catch { toast('Couldn’t open saved runs and routes. This browser may be blocking storage.'); }
+    } catch { toast('Couldn’t open saved data. Storage may be blocked.'); }
     showTab();
     if (plan.wps.length) fitTo(planLine().length ? planLine() : plan.wps);
     schedulePlanElev();
