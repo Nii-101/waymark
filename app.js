@@ -208,7 +208,7 @@
       if (fresh) await putItem(kind, { ...fresh, elev });
     } catch { elevFailed.add(item.id); }
     elevBusy.delete(item.id);
-    if (state.tab === 'history' && state.detail?.id === item.id && !document.activeElement?.matches('.name-input')) render();
+    if (state.tab === 'history' && state.detail?.id === item.id && !document.activeElement?.matches('.name-input, .note') && !voice?.on) render();
   }
   let planElevTimer, planElevToken = 0;
   function schedulePlanElev() {
@@ -1074,6 +1074,75 @@
     });
     c.letterSpacing = '0px';
   }
+  /* ---------- Activity log ----------
+     Asked on the finish screen, when people are tired: one tap for how hard it was, and a note they can
+     speak instead of type. Nothing has to be filled in and nothing needs a Save button; each part is kept
+     the moment it changes. The same block sits on a past activity so it can be added or changed later. */
+  const EFFORT = ['Easy', 'Steady', 'Hard', 'Tough', 'All out'];
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  function logBlock(run) {
+    const log = run.log || {};
+    return `
+      <div class="log" data-run="${run.id}">
+        <p class="log-q" id="logQ-${run.id}">How hard was that?</p>
+        <div class="effort" role="radiogroup" aria-labelledby="logQ-${run.id}">
+          ${EFFORT.map((label, i) => `<button role="radio" aria-checked="${log.feel === i + 1}" data-feel="${i + 1}"><i style="--h:${0.3 + i * 0.175}"></i><span>${label}</span></button>`).join('')}
+        </div>
+        <div class="note-row">
+          ${Recognition ? `<button class="mic" data-act="dictate" aria-pressed="false" aria-label="Speak a note">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.500a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3zM6 11.500a6 6 0 0 0 12 0M12 17.500v3"/></svg></button>` : ''}
+          <textarea class="note" rows="1" data-change="note" aria-label="Note" placeholder="${Recognition ? 'Say or type a note' : 'Type a note'}">${esc(log.note || '')}</textarea>
+        </div>
+        <p class="foot log-hint" role="status">${Recognition ? '' : 'Tip: the microphone on your keyboard can type this for you.'}</p>
+      </div>`;
+  }
+  /** Merge a change into the log at once, then store it, so two quick changes can't overwrite each other. */
+  function saveLog(id, patch) {
+    const run = data.runs.find(x => x.id === id);
+    if (!run) return;
+    run.log = { ...run.log, ...patch };
+    return db.put('runs', run);
+  }
+  const growNote = el => { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; };
+
+  /* Voice to text, using the browser's own speech recognition. It listens in short sessions and restarts
+     itself until you tap the mic again, which avoids the repeated words some phones produce in one long session. */
+  let voice = null; // { rec, box, id, base, on }
+  function stopDictation() {
+    if (!voice) return;
+    voice.on = false;
+    try { voice.rec.stop(); } catch { /* already stopped */ }
+  }
+  function dictate(btn) {
+    if (voice?.on) return stopDictation();
+    const block = btn.closest('.log'), box = $('.note', block), hint = $('.log-hint', block), id = block.dataset.run;
+    const rec = new Recognition();
+    voice = { rec, box, id, base: box.value.trim(), on: true };
+    rec.lang = navigator.language || 'en-US'; rec.interimResults = true; rec.continuous = false;
+    const show = heard => { box.value = [voice.base, heard.trim()].filter(Boolean).join(' '); growNote(box); };
+    rec.onresult = e => show(Array.from(e.results).map(r => r[0].transcript).join(' '));
+    rec.onerror = e => {
+      if (e.error === 'no-speech' || e.error === 'aborted') return;        // silence: keep listening
+      voice.on = false;
+      hint.textContent = e.error === 'not-allowed' || e.error === 'service-not-allowed'
+        ? 'The microphone is off for this site. Allow it in your browser settings, or type your note.'
+        : e.error === 'network' ? 'Speech needs a connection right now. You can type your note.'
+        : 'Couldn’t hear that. Tap the mic to try again, or type your note.';
+    };
+    rec.onend = () => {
+      voice.base = box.value.trim();                                         // keep what was heard so far
+      if (voice.on && box.isConnected) { try { rec.start(); return; } catch { /* fall through and stop */ } }
+      voice.on = false;
+      btn.setAttribute('aria-pressed', 'false'); btn.setAttribute('aria-label', 'Speak a note');
+      if (hint.textContent === 'Listening… tap the mic when you’re done.') hint.textContent = box.value ? 'Note saved. You can edit it.' : '';
+      saveLog(id, { note: box.value.trim() });
+    };
+    try { rec.start(); } catch { hint.textContent = 'Couldn’t start listening. You can type your note.'; voice = null; return; }
+    btn.setAttribute('aria-pressed', 'true'); btn.setAttribute('aria-label', 'Stop listening');
+    hint.textContent = 'Listening… tap the mic when you’re done.';
+    navigator.vibrate?.(20);
+  }
+
   let poster = null; // what the finish screen is showing: { run, o }
   let levelUp = null; // set when a finished run crosses a level: { from, to, total }
   /** The level-up moment: the medal's rim sweeps full, the number rolls over, gold flies out. */
@@ -1111,15 +1180,16 @@
     el.innerHTML = `
       <div class="finish-card">
         <canvas id="poster" width="${POSTER_W}" height="${POSTER_H}" role="img" aria-label="${esc(summary)}"></canvas>
+        ${quiet ? '' : logBlock(run)}
         <div class="actions">
           <button class="btn" data-act="closeFinish">Done</button>
           <button class="btn btn-primary" data-act="sharePoster">${canShareImage() ? 'Share' : 'Save image'}</button>
         </div>
       </div>
       <div class="confetti" aria-hidden="true">${confetti}</div>`;
-    el.hidden = false;
+    el.hidden = false; el.classList.toggle('with-log', !quiet); el.scrollTop = 0;
     $('.sheet').inert = $('.mapwrap').inert = true;
-    $('.btn-primary', el).focus();
+    $('.btn-primary', el).focus({ preventScroll: true });
     if (!quiet) { fanfare(); navigator.vibrate?.([80, 60, 80, 60, 240]); }
     try { await Promise.all([document.fonts.load('italic 700 100px "Barlow Condensed"'), document.fonts.load('italic 600 80px "Barlow Condensed"'), document.fonts.load('600 30px Barlow')]); } catch { /* falls back to system fonts */ }
     poster = { run, o: { path: posterPath(run), newBest } };
@@ -1577,6 +1647,7 @@
         ${item.tokens ? `<div class="row"><span class="muted">Tokens</span><span class="value">${item.tokens.got === item.tokens.of ? `All ${item.tokens.of}` : `${item.tokens.got} of ${item.tokens.of}`}</span></div>` : ''}
         ${elevBlock(item)}
       </div>
+      <div><h3 class="title">Log</h3>${logBlock(item)}</div>
       ${sp.length ? `<div class="splits"><h3 class="title">Splits</h3>${sp.map((s, i) =>
         `<div class="row"><span class="muted">${i + 1}${NBSP}${unit().label}</span><span class="value">${fmtDur(s)}</span></div>`).join('')}</div>` : ''}
       <div class="actions">
@@ -1750,13 +1821,18 @@
     sharePoster,
     shareRun() { const run = currentDetail(), runs = effortsOf(run.routeId); celebrate(run, runs.length > 1 && bestOf(runs) === run, true); },
     closeFinish() {
+      stopDictation();
       if (levelUp) return showLevelUp(); // the poster is followed by the level-up moment when one was earned
-      poster = null; $('#finish').hidden = true; $('#finish').innerHTML = ''; $('.sheet').inert = $('.mapwrap').inert = false; },
+      stopDictation();
+      poster = null; $('#finish').hidden = true; $('#finish').innerHTML = ''; $('.sheet').inert = $('.mapwrap').inert = false;
+      render(); // the activity underneath picks up the log that was just filled in
+    },
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
     importGpx: () => gpxPicker.click(),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
     goRun: () => go('run'), goPlan: () => go('plan'),
     back() { state.detail = null; showTab(); },
+    dictate,
     replayRun() { const run = currentDetail(); startReplay(run, bestOf(effortsOf(run.routeId).filter(x => x.id !== run.id))); },
     replayRoute() { const runs = effortsOf(currentDetail().id); startReplay(runs[0], bestOf(runs.slice(1))); },
     endReplay() { stopReplay(); showTab(); },
@@ -1790,7 +1866,13 @@
     if (Date.now() < clickGuard) return;
     const el = e.target.closest('button'); if (!el || el.disabled) return;
     if (el.classList.contains('tab') || el.closest('.seg') || el.dataset.act === 'toggleUnits') navigator.vibrate?.(8); // a tick you can feel
-    if (el.dataset.act) return actions[el.dataset.act]?.();
+    if (el.dataset.feel) { // effort: one tap picks it, a second tap on the same one clears it
+      const group = el.closest('.effort'), on = el.getAttribute('aria-checked') !== 'true';
+      group.querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', b === el && on));
+      navigator.vibrate?.(10);
+      return saveLog(el.closest('.log').dataset.run, { feel: on ? Number(el.dataset.feel) : null });
+    }
+    if (el.dataset.act) return actions[el.dataset.act]?.(el);
     if (el.classList.contains('tab')) return go(el.dataset.tab);
     if (el.dataset.seg) { state.seg = el.dataset.seg; return render(); }
     if (el.dataset.units) { state.units = el.dataset.units; store.set('units', state.units); return render(); }
@@ -1810,12 +1892,14 @@
     if (what === 'voice') { state.voiceOn = e.target.checked; store.set('voice', state.voiceOn); if (state.voiceOn) speak('Voice cues on'); }
     if (what === 'tokens') { state.tokensOn = e.target.checked; store.set('tokens', state.tokensOn); drawRun(); }
     if (what === 'snap') { plan.snap = e.target.checked; store.set('plan', { wps: plan.wps, legs: plan.legs, snap: plan.snap, editId: plan.editId }); }
+    if (what === 'note') await saveLog(e.target.closest('.log').dataset.run, { note: e.target.value.trim() });
     if (what === 'rename') {
       const item = currentDetail(), name = e.target.value.trim();
       if (name) await putItem('routes', { ...item, name }); else e.target.value = item.name;
     }
   });
   document.addEventListener('input', e => {
+    if (e.target.matches('.note')) return growNote(e.target);
     if (e.target.id !== 'rpSeek' || !state.replay) return;
     state.replay.t = e.target.value / 1000 * state.replay.total; state.replay.last = 0;
     paintReplay();

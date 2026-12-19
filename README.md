@@ -25,6 +25,7 @@ GPS and installing both need HTTPS, so host the folder on any static host (GitHu
 - Map images: OpenStreetMap tile servers.
 - "Follow paths": each new point sends that leg's start and end coordinates to `routing.openstreetmap.de` (FOSSGIS). Turn the switch off to draw straight lines and skip that lookup.
 - Elevation: when you plan, save or open a route or run, points sampled along its line are sent to `api.open-meteo.com` to get ground height. The result is stored with the record, so it is asked once. If that can't be reached, a run falls back to the phone's own GPS altitude.
+- Voice notes: the mic on the activity log uses your browser's built-in speech recognition, which on most phones sends the audio to the browser maker's speech service (Google for Chrome, Apple for Safari). Waymark itself never receives or stores audio, only the resulting text.
 - Leaflet (unpkg) and the Barlow typeface (Google Fonts), cached after first load.
 
 Apart from the elevation lookup above, recorded runs stay on the device unless you export a GPX file.
