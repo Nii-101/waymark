@@ -888,3 +888,88 @@ body.running .tab-pill { display: none; }
 .finish { grid-template-columns: minmax(0, 1fr); }
 .finish-card { min-width: 0; max-width: 100%; justify-self: center; }
 .finish-card > *, .log, .log > * { min-width: 0; }
+
+/* ==========================================================================
+   Fit pass. Nothing may run off the side of a 320 px screen, wrap a button
+   label, or push the main action out of view. Figures scale with the screen;
+   long text wraps or shortens in a chosen place.
+   ========================================================================== */
+
+/* ---------- Finish card: sized by fitFinish() to the visible screen ---------- */
+.finish { position: fixed; inset: 0 0 auto 0; height: 100dvh; padding: 16px; overflow: hidden; place-items: center; }
+.finish-card { display: flex; flex-direction: column; gap: 12px; width: min(100%, 380px); max-height: 100%; padding: 12px; overflow-y: auto; overscroll-behavior: contain; }
+.finish.with-log .finish-card { width: min(100%, 380px); padding: 12px; }
+#poster, .finish.with-log #poster { flex: none; align-self: center; max-width: 100%; max-height: none; aspect-ratio: auto; transition: height .3s var(--glide), width .3s var(--glide), opacity .2s; }
+#poster.gone { opacity: 0; margin-bottom: -12px; }
+.finish-card .actions { flex: none; flex-wrap: nowrap; }
+.finish-card .actions .btn { flex: 1 1 0; min-width: 0; padding: 0 12px; }
+.log .note { max-height: 96px; overflow-y: auto; }
+.log-head { flex-wrap: wrap; }
+.log-word { white-space: nowrap; }
+
+/* ---------- Figures scale with the screen instead of overflowing it ---------- */
+.hero { font-size: clamp(44px, 14.5vw, 56px); line-height: 1; max-width: 100%; }
+.stats .hero, .pocket .hero { font-size: clamp(60px, 23vw, 88px); line-height: .92; }
+.finish .hero { font-size: clamp(60px, 23vw, 92px); }
+.pair { gap: 4px; }
+.pair > div { min-width: 0; }
+.pair dd { font-size: clamp(21px, 7.2vw, 30px); line-height: 1.1; white-space: nowrap; }
+.pair dt { font-size: clamp(10px, 3vw, 12px); letter-spacing: .04em; white-space: nowrap; }
+.head > div:first-child { flex: 1; }
+
+/* ---------- The main button stays in reach: pinned to the bottom of the panel ---------- */
+.view > .actions:last-child {
+  position: sticky; bottom: -12px; z-index: 2; margin-top: auto; padding: 14px 0 12px;
+  background: linear-gradient(to bottom, transparent, var(--canvas) 14px);
+}
+.btn { overflow: hidden; text-overflow: ellipsis; }
+.actions .btn { flex: 1 1 130px; padding: 0 14px; }
+
+/* ---------- Rows that must not burst at 320 px ---------- */
+.row { min-width: 0; }
+.row > span:first-child { min-width: 0; }
+.settings .row { flex-wrap: wrap; row-gap: 6px; padding: 8px 0; }
+.settings .seg-small { flex: 0 1 auto; max-width: 100%; }
+.seg-small button { padding: 0 10px; }
+.item .foot { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .lead br { display: none; }
+.item .name { display: block; }
+.title-sport { flex-wrap: wrap; }
+.following p { flex: 1; }
+.level-head { flex-wrap: wrap; }
+.compare { table-layout: fixed; }
+.compare th, .compare td { overflow-wrap: anywhere; }
+.compare td:first-child, .compare th:first-child { width: 34%; }
+.replay-bar .btn { flex: none; }
+.cue { font-size: clamp(17px, 5.4vw, 22px); line-height: 1.2; }
+.cue span { min-width: 0; text-wrap: balance; }
+.toast { text-wrap: balance; }
+.toast span { min-width: 0; }
+.chip { max-width: 100%; }
+.state p { overflow-wrap: anywhere; }
+.name-input, .note { min-width: 0; }
+.talk-label { font-size: clamp(15px, 4.6vw, 17px); }
+
+/* ---------- Pocket mode on short screens: the mini-map stays round and gives up size first ---------- */
+.pocket { padding-top: calc(6dvh + var(--safe-t)); padding-bottom: calc(24px + var(--safe-b)); gap: 8px; }
+.pocket-map { --m: clamp(96px, 30dvh, 220px); flex: none; width: var(--m); height: var(--m); min-height: 0; }
+.pocket-cue { font-size: clamp(18px, 5.6vw, 22px); margin-top: 12px; text-wrap: balance; }
+.pocket-unlock { min-width: min(220px, 80vw); }
+
+/* ---------- Level-up on short screens ---------- */
+.levelup-stage { width: clamp(170px, 34dvh, 240px); height: clamp(170px, 34dvh, 240px); }
+.medal-big { width: 62%; height: 62%; }
+.levelup-title { font-size: clamp(44px, 15vw, 64px); line-height: 1; }
+
+/* Voice note: the speak button takes the full width; typing is a quiet link under it */
+.voice { flex-direction: column; gap: 2px; }
+.type-note { align-self: center; width: auto; height: auto; min-height: 40px; padding: 0 12px; border-radius: 8px; background: none; box-shadow: none; font: var(--t-control); text-decoration: underline; text-underline-offset: 3px; opacity: .85; }
+.talk-label { overflow: visible; text-overflow: clip; }
+
+/* Pinned button: a clean edge, so text scrolling under it is cut, not ghosted */
+.view > .actions:last-child { background: var(--canvas); box-shadow: 0 -10px 10px -6px var(--canvas); padding-top: 10px; }
+
+/* Running: a compact panel with only the figures, the ghost line and the buttons */
+@media (max-width: 899px) { body.running .sheet { height: min(54dvh, 372px); } }
+body.running .view > * + * { margin-top: 10px; }
+body.running .view { padding-bottom: 12px; }

@@ -532,7 +532,9 @@
     }
     return 'Finding GPS…';
   }
-  function updateGpsLine() { const el = $('#gpsLine'); if (el) { el.textContent = gpsText(); el.classList.toggle('finding', state.geo !== 'ready'); } }
+  /** Mid-run the GPS line only shows when there's something to say: no fix yet, or a weak one. */
+  const gpsQuiet = () => !!state.run && state.geo === 'ready' && state.me.acc <= 35;
+  function updateGpsLine() { const el = $('#gpsLine'); if (el) { el.textContent = gpsText(); el.classList.toggle('finding', state.geo !== 'ready'); el.hidden = gpsQuiet(); } }
 
   /* ---------- Planner ---------- */
   const plan = state.plan;
@@ -1064,12 +1066,19 @@
       c.fillStyle = '#F5B301'; c.fillRect(0, 1278, W, H - 1278);
       text('NEW BEST ON THIS ROUTE', W / 2, 1326, `600 32px ${txt}`, '#111113', 'center', '7px');
     }
-    const dw = text(fmtDist(run.distance), pad - 8, 1086, `italic 700 290px ${num}`, '#FFFFFF');
-    text(unit().label.toUpperCase(), pad + dw + 22, 1086, `600 72px ${txt}`, '#FF7A50', 'left', '2px');
+    /** The largest size, from `start` down, at which `str` is no wider than `max`. */
+    const fit = (str, max, start, font) => { let size = start; for (; size > 40; size -= 6) { c.font = font(size); c.letterSpacing = '0px'; if (c.measureText(str).width <= max) break; } return size; };
+    const unitLabel = unit().label.toUpperCase();
+    c.font = `600 72px ${txt}`; c.letterSpacing = '2px';
+    const unitWidth = c.measureText(unitLabel).width;
+    const distSize = fit(fmtDist(run.distance), W - pad * 2 - unitWidth - 30, 290, px => `italic 700 ${px}px ${num}`);
+    const dw = text(fmtDist(run.distance), pad - 8, 1086, `italic 700 ${distSize}px ${num}`, '#FFFFFF');
+    text(unitLabel, pad + dw + 22, 1086, `600 72px ${txt}`, '#FF7A50', 'left', '2px');
     const third = run.elev ? ['CLIMB', fmtElev(run.elev.gain)] : effort(run).rests.length ? ['RESTED', fmtDur(effort(run).rested / 1000)] : ['RESTS', 'None'];
     [['TIME', fmtDur(run.duration)], [SPORTS[sport].pace ? 'PACE' : 'SPEED', fmtRate(run.duration / run.distance, sport)], third].forEach(([label, value], i) => {
       const x = pad + i * 330;
-      text(value.replace(/ /g, ' '), x, 1190, `italic 600 82px ${num}`, '#FFFFFF');
+      const shown = value.replace(/\u00A0/g, ' ');
+      text(shown, x, 1190, `italic 600 ${fit(shown, 300, 82, px => `italic 600 ${px}px ${num}`)}px ${num}`, '#FFFFFF');
       text(label, x, 1234, `600 26px ${txt}`, '#A1A1A8', 'left', '5px');
     });
     c.letterSpacing = '0px';
@@ -1100,8 +1109,7 @@
           ${Recognition ? `<button class="talk" data-act="dictate" aria-pressed="false">
             <span class="talk-mic">${MIC}</span><span class="talk-label">${note ? 'Add to your note' : 'Say how it went'}</span>
             <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></button>
-          <button class="type-note" data-act="typeNote" aria-label="Type a note instead" ${note ? 'hidden' : ''}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 7.500h17v9h-17zM7 11h.010M10.500 11h.010M14 11h.010M17.500 11h.010M8 14h8"/></svg></button>` : ''}
+          <button class="type-note" data-act="typeNote" ${note ? 'hidden' : ''}>or type it</button>` : ''}
         </div>
         <textarea class="note" rows="1" data-change="note" aria-label="Note" placeholder="How it went: legs, weather, anything" ${note || !Recognition ? '' : 'hidden'}>${esc(note)}</textarea>
         <p class="foot log-hint" role="status"></p>
@@ -1133,7 +1141,27 @@
     run.log = { ...run.log, ...patch };
     return db.put('runs', run);
   }
-  const growNote = el => { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; };
+  const growNote = el => { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 96)}px`; fitFinish(); };
+  /**
+   * Size the finish card to the screen that is actually visible (which shrinks when the keyboard opens).
+   * Everything except the poster keeps its size; the poster takes what is left, and steps aside
+   * completely when there is not enough room for it, so the note and the buttons stay in view.
+   */
+  function fitFinish() {
+    const el = $('#finish'), canvas = $('#poster'), card = $('.finish-card');
+    if (el.hidden || !canvas || !card) return;
+    const vv = window.visualViewport, screenH = vv ? vv.height : innerHeight;
+    el.style.height = `${screenH}px`; el.style.top = `${vv ? vv.offsetTop : 0}px`;
+    const others = [...card.children].filter(x => x !== canvas).reduce((sum, x) => sum + x.offsetHeight + 12, 0); // all but the poster
+    const room = screenH - 32 - 24 - others, widthLimit = card.clientWidth - 24;
+    const cap = el.classList.contains('with-log') ? screenH * 0.46 : screenH * 0.7;
+    const h = Math.max(0, Math.min(room, cap, widthLimit * 1.25));
+    const show = h >= 110;
+    canvas.style.height = `${show ? h : 0}px`; canvas.style.width = `${show ? h * 0.8 : 0}px`;
+    canvas.classList.toggle('gone', !show);
+  }
+  window.visualViewport?.addEventListener('resize', fitFinish);
+  window.addEventListener('resize', fitFinish);
 
   /* Voice to text, using the browser's own speech recognition. It listens in short sessions and restarts
      itself until you tap the mic again, which avoids the repeated words some phones produce in one long session. */
@@ -1150,7 +1178,7 @@
     voice = { rec, box, id, base: box.value.trim(), on: true };
     rec.lang = navigator.language || 'en-US'; rec.interimResults = true; rec.continuous = false;
     const label = $('.talk-label', btn), typeBtn = $('.type-note', block);
-    const show = heard => { box.hidden = false; box.value = [voice.base, heard.trim()].filter(Boolean).join(' '); growNote(box); };
+    const show = heard => { box.hidden = false; box.value = [voice.base, heard.trim()].filter(Boolean).join(' '); growNote(box); box.scrollTop = box.scrollHeight; };
     rec.onresult = e => show(Array.from(e.results).map(r => r[0].transcript).join(' '));
     rec.onerror = e => {
       if (e.error === 'no-speech' || e.error === 'aborted') return;        // silence: keep listening
@@ -1168,6 +1196,7 @@
       label.textContent = box.value ? 'Add to your note' : 'Say how it went';
       if (typeBtn) typeBtn.hidden = !!box.value;
       if (!box.value) box.hidden = true;
+      fitFinish();
       if (hint.textContent === 'Tap the button again when you’re done.') hint.textContent = '';
       saveLog(id, { note: box.value.trim() });
     };
@@ -1223,6 +1252,7 @@
       </div>
       <div class="confetti" aria-hidden="true">${confetti}</div>`;
     el.hidden = false; el.classList.toggle('with-log', !quiet); el.scrollTop = 0;
+    fitFinish();
     $('.sheet').inert = $('.mapwrap').inert = true;
     $('.btn-primary', el).focus({ preventScroll: true });
     if (!quiet) { fanfare(); navigator.vibrate?.([80, 60, 80, 60, 240]); }
@@ -1551,7 +1581,7 @@
       glyph: 'pin', title: 'This browser can’t share location', body: 'You can still plan routes and export them.',
     });
     const sec = r ? elapsedMs(r) / 1000 : 0;
-    const following = state.follow ? `
+    const following = state.follow && !r ? `
       <div class="following"><p class="muted">Following ${esc(state.follow.name)}, ${distText(state.follow.distance)}</p>
       ${r ? '' : '<button class="link" data-act="unfollow">Remove</button>'}</div>` : '';
     const best = !r && bestOf(effortsOf(state.follow?.id, state.sport));
@@ -1567,17 +1597,15 @@
         ${hero(r ? r.distance : 0, 'rDist')}
         <dl class="pair">
           <div><dd id="rTime">${fmtDur(sec)}</dd><dt>${r?.paused ? 'Paused' : 'Time'}</dt></div>
-          <div><dd id="rPace">${r && r.distance > 20 ? fmtRate(sec / r.distance, sport) : '—'}</dd><dt>${rateLabel(sport)}</dt></div>
+          <div><dd id="rPace">${r && r.distance > 20 ? fmtRate(sec / r.distance, sport) : '—'}</dd><dt>${r?.tokens ? rateLabel(sport).replace('Average', 'Avg') : rateLabel(sport)}</dt></div>
           ${r?.tokens ? `<div><dd id="rTok">${tokenCount(r)}</dd><dt>Tokens</dt></div>` : ''}
         </dl>
       </div>
       ${following}
-      ${state.follow && !r ? `<label class="row"><span>Spoken turn cues</span><input class="switch" type="checkbox" role="switch" data-change="voice" ${state.voiceOn ? 'checked' : ''}></label>` : ''}
-      ${state.follow && !r ? `<label class="row row-tight"><span>Checkpoint tokens</span><input class="switch" type="checkbox" role="switch" data-change="tokens" ${state.tokensOn ? 'checked' : ''}></label>` : ''}
       ${ghostLine}
-      <div class="actions">${buttons}</div>
-      <p class="foot center ${state.geo !== 'ready' ? 'finding' : ''}" id="gpsLine">${gpsText()}</p>
-      ${r ? '' : '<p class="foot center">Keep this screen open while you’re out. Browsers stop GPS when the phone locks.</p>'}`;
+      <p class="foot center ${state.geo !== 'ready' ? 'finding' : ''}" id="gpsLine" ${gpsQuiet() ? 'hidden' : ''}>${gpsText()}</p>
+      ${r ? '' : '<p class="foot center">Keep this screen open while you’re out. Browsers stop GPS when the phone locks.</p>'}
+      <div class="actions">${buttons}</div>`;
   }
 
   /**
@@ -1661,13 +1689,13 @@
       <input class="name-input" value="${esc(item.name)}" data-change="rename" aria-label="Route name" maxlength="60" enterkeyhint="done">
       <div>${hero(item.distance)}<p class="muted">${estimate(item.distance, sportKey(item))}</p></div>
       <div>${elevBlock(item)}</div>
-      <div class="actions"><button class="btn btn-primary" data-act="runRoute">${sportIcon(sportKey(item), 'sport inline')}${SPORTS[sportKey(item)].follow}</button></div>
       <div class="actions">
         <button class="btn" data-act="editRoute">Edit</button>
         <button class="btn" data-act="gpx">Export GPX</button>
       </div>
       ${efforts}
-      <p class="center"><button class="link" data-act="delete">Delete route</button></p>`;
+      <p class="center"><button class="link" data-act="delete">Delete route</button></p>
+      <div class="actions"><button class="btn btn-primary" data-act="runRoute">${sportIcon(sportKey(item), 'sport inline')}${SPORTS[sportKey(item)].follow}</button></div>`; // last, so it stays pinned in reach
     }
     const sp = splits(item), linked = data.routes.some(x => x.id === item.routeId);
     return `
@@ -1868,7 +1896,7 @@
     goRun: () => go('run'), goPlan: () => go('plan'),
     back() { state.detail = null; showTab(); },
     dictate,
-    typeNote(btn) { const box = $('.note', btn.closest('.log')); box.hidden = false; btn.hidden = true; box.focus(); },
+    typeNote(btn) { const box = $('.note', btn.closest('.log')); box.hidden = false; btn.hidden = true; fitFinish(); box.focus(); },
     replayRun() { const run = currentDetail(); startReplay(run, bestOf(effortsOf(run.routeId).filter(x => x.id !== run.id))); },
     replayRoute() { const runs = effortsOf(currentDetail().id); startReplay(runs[0], bestOf(runs.slice(1))); },
     endReplay() { stopReplay(); showTab(); },
