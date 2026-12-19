@@ -139,6 +139,10 @@
     return `About ${durWords(m * pace)} at ${yours ? 'your usual ' : ''}${fmtRate(pace, sport)}`;
   }
 
+  /* ---------- Loading skeletons ---------- */
+  /** A shimmering stand-in the size of what's coming. It only fades in if the wait passes a quarter of a second. */
+  const skel = (w, h, extra = '') => `<span class="skel ${extra}" style="width:${w};height:${h}px" aria-hidden="true"></span>`;
+
   /* ---------- Elevation ---------- */
   const fmtElev = m => state.units === 'mi' ? `${Math.round(m * 3.28084)}${NBSP}ft` : `${Math.round(m)}${NBSP}m`;
 
@@ -210,17 +214,21 @@
   function schedulePlanElev() {
     plan.elev = null; planElevToken++;
     clearTimeout(planElevTimer);
+    planElevWaiting = plan.legs.length > 0 && navigator.onLine;
     if (plan.legs.length) planElevTimer = setTimeout(async () => {
       const token = planElevToken;
       try {
         const elev = await fetchElevation(planLine());
         if (token !== planElevToken) return;
         plan.elev = elev;
-        const el = $('#planElev'); if (el) el.textContent = planElevText();
       } catch { /* offline or unreachable: the plan still works without it */ }
+      if (token !== planElevToken) return;
+      planElevWaiting = false;
+      const el = $('#planElev'); if (el) el.innerHTML = planElevText();
     }, 900);
   }
-  const planElevText = () => plan.elev ? `Climbs ${fmtElev(plan.elev.gain)}, drops ${fmtElev(plan.elev.loss)}` : NBSP;
+  let planElevWaiting = false;
+  const planElevText = () => plan.elev ? `Climbs ${fmtElev(plan.elev.gain)}, drops ${fmtElev(plan.elev.loss)}` : planElevWaiting ? skel('176px', 16) : NBSP;
   function profileSvg(e) {
     const h = e.profile, lo = Math.min(...h), range = Math.max(...h) - lo;
     const span = Math.max(20, range), pad = (span - range) / 2; // a flat route should look flat, and sit mid-chart
@@ -234,9 +242,9 @@
     const noLookup = elevFailed.has(item.id) || !navigator.onLine;
     const e = item.elev || (noLookup && state.detail.kind === 'runs' ? gpsElevation(item) : null);
     return `
-      <div class="row"><span class="muted">Climb</span><span class="value">${e ? fmtElev(e.gain) : '—'}</span></div>
-      <div class="row"><span class="muted">Descent</span><span class="value">${e ? fmtElev(e.loss) : '—'}</span></div>
-      ${e ? profileSvg(e) : noLookup ? '' : '<div class="profile-wrap" aria-hidden="true"></div>'}`;
+      <div class="row"><span class="muted">Climb</span><span class="value">${e ? fmtElev(e.gain) : noLookup ? '—' : skel('52px', 18)}</span></div>
+      <div class="row"><span class="muted">Descent</span><span class="value">${e ? fmtElev(e.loss) : noLookup ? '—' : skel('52px', 18)}</span></div>
+      ${e ? profileSvg(e) : noLookup ? '' : `<div class="profile-wrap" aria-label="Loading elevation">${skel('100%', 64, 'skel-block')}<div class="skel-caption">${skel('64px', 14)}${skel('64px', 14)}</div></div>`}`;
   }
 
   /* ---------- Map ---------- */
@@ -245,7 +253,7 @@
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19, crossOrigin: true,
     attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
-  }).addTo(map);
+  }).on('load', () => $('.mapwrap').classList.remove('map-loading')).addTo(map);
   if (matchMedia('(min-width: 900px)').matches) L.control.zoom({ position: 'topright' }).addTo(map);
   map.on('moveend', () => { const c = map.getCenter(); store.set('view', { c: [c.lat, c.lng], z: map.getZoom() }); });
   new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($('#map'));
@@ -519,7 +527,7 @@
     }
     return 'Finding GPS…';
   }
-  function updateGpsLine() { const el = $('#gpsLine'); if (el) el.textContent = gpsText(); }
+  function updateGpsLine() { const el = $('#gpsLine'); if (el) { el.textContent = gpsText(); el.classList.toggle('finding', state.geo !== 'ready'); } }
 
   /* ---------- Planner ---------- */
   const plan = state.plan;
@@ -557,7 +565,12 @@
   async function addPoint(ll) {
     snapshot();
     if (!plan.wps.length) { plan.wps.push(ll); return planChanged(); }
+    const waiting = L.layerGroup([
+      L.polyline([plan.wps.at(-1), ll], { color: isDark() ? '#fff' : INK, weight: 3, dashArray: '2 8', opacity: .7, interactive: false }),
+      L.marker(ll, { icon: L.divIcon({ className: 'wp wp-wait', iconSize: [36, 36] }), interactive: false, keyboard: false }),
+    ]).addTo(map);
     const leg = await legBetween(plan.wps.at(-1), ll);
+    waiting.remove();
     if (plan.wps.length === 1) plan.wps[0] = leg[0]; // the first point moves onto the path
     plan.legs.push(leg);
     plan.wps.push(leg.at(-1));
@@ -1056,6 +1069,7 @@
       if (!canvas.isConnected) return;
       const p = calm ? 1 : Math.min(1, (now - began) / 2000);
       drawPoster(canvas, run, poster.o, 1 - (1 - p) ** 3); // the route draws itself, easing out
+      canvas.classList.add('ready');
       if (p < 1) requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
@@ -1329,6 +1343,10 @@
       ${['run', 'ride'].map(k => `<button data-sport="${k}" aria-pressed="${state.sport === k}">${sportIcon(k)}${SPORTS[k].Noun}</button>`).join('')}
     </div>`;
   function viewPlan() {
+    if (loopBusy && !plan.wps.length) return `
+      <div class="head"><div>${skel('150px', 54)}<p>${skel('210px', 16)}</p><p>${skel('170px', 16)}</p></div></div>
+      <p class="muted" role="status">Finding a loop of about ${loopTarget()}${NBSP}${unit().label}…</p>
+      <div class="actions">${skel('100%', 48, 'skel-pill')}</div>`;
     if (!plan.wps.length) return stateView({
       glyph: 'route', title: 'Plan a route',
       body: 'Tap the map to add points; the route follows paths between them. Drag a point to move it.',
@@ -1389,7 +1407,7 @@
       ${state.follow && !r ? `<label class="row row-tight"><span>Checkpoint tokens</span><input class="switch" type="checkbox" role="switch" data-change="tokens" ${state.tokensOn ? 'checked' : ''}></label>` : ''}
       ${ghostLine}
       <div class="actions">${buttons}</div>
-      <p class="foot center" id="gpsLine">${gpsText()}</p>
+      <p class="foot center ${state.geo !== 'ready' ? 'finding' : ''}" id="gpsLine">${gpsText()}</p>
       ${r ? '' : '<p class="foot center">Keep this screen open while you’re out. Browsers stop GPS when the phone locks.</p>'}`;
   }
 
@@ -1532,22 +1550,65 @@
     sheetEl.classList.add('sizing');
     sheetEl.style.height = `${from}px`;
     void sheetEl.offsetHeight;
-    sheetEl.style.transition = 'height .36s cubic-bezier(.2, .8, .2, 1)';
+    sheetEl.style.transition = `height ${SLIDE_MS}ms ${EASE}`; // the same curve as the screens, so they move as one
     sheetEl.style.height = `${to}px`;
     clearTimeout(sizeTimer);
-    sizeTimer = setTimeout(() => { sheetEl.style.transition = sheetEl.style.height = ''; sheetEl.classList.remove('sizing'); }, 400);
+    sizeTimer = setTimeout(() => { sheetEl.style.transition = sheetEl.style.height = ''; sheetEl.classList.remove('sizing'); }, SLIDE_MS + 40);
   }
   new ResizeObserver(() => document.documentElement.style.setProperty('--sheet-h', `${sheetEl.offsetHeight}px`)).observe(sheetEl);
-  $('#view').addEventListener('animationend', e => { if (e.target.id === 'view') e.target.classList.remove('enter'); });
+  const TAB_ORDER = ['plan', 'run', 'history', 'settings'];
+  const EASE = 'cubic-bezier(.22, 1, .36, 1)', SLIDE_MS = 460; // one curve and one length for every slide
+  let shown = null, segAt = {};
+  /**
+   * Which way the new screen comes from: right when moving to a later tab or deeper in, left when going
+   * back, and 0 (a plain cross-fade) when the same screen just changes state.
+   */
+  function slideDirection(now) {
+    if (!shown) return null;
+    if (shown.tab !== now.tab) return Math.sign(TAB_ORDER.indexOf(now.tab) - TAB_ORDER.indexOf(shown.tab));
+    if (shown.replay !== now.replay) return now.replay ? 1 : -1;
+    if (shown.detail !== now.detail) return now.detail ? 1 : -1;
+    if (shown.seg !== now.seg && now.tab === 'history') return now.seg === 'routes' ? 1 : -1;
+    return 0;
+  }
   function render() {
     const heightBefore = sheetEl.offsetHeight;
     document.body.dataset.tab = state.tab;
     $('#mini').textContent = miniText();
     const view = $('#view');
+    const now = { tab: state.tab, seg: state.seg, detail: state.detail?.id || '', replay: !!state.replay };
+    const key = [now.tab, now.seg, now.detail, now.replay, state.tab === 'plan' ? !!plan.wps.length : '', state.tab === 'run' ? !!state.run : ''].join('|');
+    const changed = key !== viewKey, dir = changed ? slideDirection(now) : null;
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // The outgoing screen is kept as a still copy so it can slide away while the new one slides in.
+    let ghost = null;
+    if (changed && dir != null && !calm) {
+      ghost = view.cloneNode(true);
+      ghost.removeAttribute('id'); ghost.classList.remove('enter'); ghost.classList.add('view-ghost'); ghost.inert = true;
+      ghost.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+      Object.assign(ghost.style, { top: `${view.offsetTop}px`, height: `${view.offsetHeight}px` });
+    }
     view.innerHTML = { plan: viewPlan, run: viewRun, history: viewHistory, settings: viewSettings }[state.tab]();
-    // Play the entry animation only when the screen actually changes, not on every refresh of the same one.
-    const key = [state.tab, state.seg, state.detail?.id || '', state.replay ? 'replay' : '', state.tab === 'plan' ? !!plan.wps.length : '', state.tab === 'run' ? !!state.run : ''].join('|');
-    if (key !== viewKey) { viewKey = key; view.scrollTop = 0; view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter'); }
+    if (changed) {
+      viewKey = key; shown = now; segAt = {};
+      view.scrollTop = 0;
+      view.classList.add('enter'); setTimeout(() => view.classList.remove('enter'), 1000); // lets charts and bars play once
+      if (ghost) {
+        sheetEl.insertBefore(ghost, view);
+        const timing = { duration: SLIDE_MS, easing: EASE, fill: 'both' };
+        ghost.animate([{ transform: 'translateX(0)', opacity: 1 }, { transform: `translateX(${-dir * 30}%)`, opacity: 0 }], timing).onfinish = () => ghost.remove();
+        view.animate([{ transform: `translateX(${dir * 100}%)`, opacity: dir ? 1 : 0 }, { transform: 'translateX(0)', opacity: 1 }], { duration: SLIDE_MS, easing: EASE }); // no fill: it ends at rest
+      }
+    }
+    // Segmented controls: the dark thumb slides from the old choice to the new one.
+    view.querySelectorAll('.seg').forEach(seg => {
+      const buttons = [...seg.children], i = buttons.findIndex(b => b.getAttribute('aria-pressed') === 'true'), name = seg.getAttribute('aria-label'), was = segAt[name];
+      seg.style.setProperty('--n', buttons.length);
+      seg.style.setProperty('--i', was ?? i);
+      if (was != null && was !== i) { void seg.offsetWidth; seg.classList.add('slide'); seg.style.setProperty('--i', i); }
+      segAt[name] = i;
+    });
+    $('.tabs').style.setProperty('--tab-i', TAB_ORDER.indexOf(state.tab));
     const figure = $('.hero > span', view)?.textContent;
     if (state.tab === 'plan' && figure && lastFigure && figure !== lastFigure) $('.hero > span', view).classList.add('bump'); // the distance nudges when it changes
     lastFigure = state.tab === 'plan' ? figure : null;
@@ -1578,11 +1639,13 @@
   let toastTimer;
   function toast(text, action) {
     const el = $('#toast');
+    const hide = () => { el.classList.add('out'); setTimeout(() => { el.hidden = true; el.classList.remove('out'); }, 260); };
+    el.classList.remove('out');
     el.innerHTML = `<span>${esc(text)}</span>${action ? `<button>${esc(action.label)}</button>` : ''}`;
     el.hidden = false;
-    if (action) $('button', el).onclick = () => { el.hidden = true; action.fn(); };
+    if (action) $('button', el).onclick = () => { hide(); action.fn(); };
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, action ? 10000 : 4000);
+    toastTimer = setTimeout(hide, action ? 10000 : 4000);
   }
 
   /* ---------- Events ---------- */
@@ -1602,7 +1665,7 @@
     },
     toggleUnits() {
       state.units = state.units === 'mi' ? 'km' : 'mi'; store.set('units', state.units);
-      showTab(); if (state.tab === 'plan' && plan.elev && $('#planElev')) $('#planElev').textContent = planElevText();
+      showTab(); if (state.tab === 'plan' && plan.elev && $('#planElev')) $('#planElev').innerHTML = planElevText();
       toast(`Distances in ${state.units === 'mi' ? 'miles' : 'kilometres'}`);
     },
     sharePoster,

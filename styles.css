@@ -623,3 +623,79 @@ body.heading-up .mark, body.heading-up .token { transition: rotate .5s linear; }
 .me i { transition: rotate .5s var(--ease-out); }
 body.heading-up #map { transition: transform 1s linear; }
 body.heading-up .mark, body.heading-up .token { transition: rotate 1s linear; }
+
+/* ==========================================================================
+   Slides. Screens move sideways in the direction of travel; the tab marker and
+   segmented thumbs glide to the new choice; everything shares one curve
+   (--glide) and one length (--glide-ms), so parts move together.
+   ========================================================================== */
+:root { --glide: cubic-bezier(.22, 1, .36, 1); --glide-ms: 460ms; }
+.sheet { overflow: hidden; }
+#view, .view-ghost { will-change: transform, opacity; backface-visibility: hidden; }
+.view-ghost { position: absolute; left: 0; right: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+#view.enter { animation: none; }
+
+/* Tab bar: one pill that glides between tabs instead of each tab lighting up on its own */
+.tabs { position: relative; }
+.tab-pill {
+  position: absolute; top: 4px; left: 12px; width: calc((100% - 24px) / 4); height: 32px; pointer-events: none;
+  transform: translateX(calc(var(--tab-i, 0) * 100%)); transition: transform var(--glide-ms) var(--glide);
+}
+.tab-pill::before { content: ""; position: absolute; inset: 0; margin: 0 auto; width: 60px; border-radius: var(--r-capsule); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.tab { position: relative; transition: color .25s; }
+.tab[aria-selected="true"] svg { background: none; animation: none; }
+body.running .tab-pill { display: none; }
+
+/* Segmented controls: a thumb that slides */
+.seg { position: relative; }
+.seg::before {
+  content: ""; position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / var(--n, 2));
+  border-radius: var(--r-capsule); background: var(--fg); transform: translateX(calc(var(--i, 0) * 100%));
+}
+.seg.slide::before { transition: transform .38s var(--glide); }
+.seg button { position: relative; z-index: 1; }
+.seg button, .seg button[aria-pressed="true"] { background: none; box-shadow: none; transition: color .25s; }
+
+/* Things that appear slide into place rather than popping */
+.toast { animation: toast-in .4s var(--glide); }
+.toast.out { animation: toast-out .26s ease-in forwards; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, -24px); } }
+@keyframes toast-out { to { opacity: 0; transform: translate(-50%, -24px); } }
+.cue { animation: slide-down .42s var(--glide); }
+@keyframes slide-down { from { opacity: 0; translate: 0 -20px; } }
+.chips { animation: slide-up .42s var(--glide); transition: bottom var(--glide-ms) var(--glide); }
+@keyframes slide-up { from { opacity: 0; translate: 0 16px; } }
+.finish-card { animation: sheet-up .55s var(--glide) both; }
+@keyframes sheet-up { from { opacity: 0; translate: 0 48px; } }
+.pocket { animation: fade-in .3s ease-out; }
+.tab[aria-selected="true"] svg, .tab svg { transition: scale .25s var(--glide); }
+.me { transition: transform 1s linear; }
+
+/* ==========================================================================
+   Loading skeletons: a soft shimmer the size and shape of what is coming.
+   Each waits 250 ms before showing, so quick answers never flash one.
+   ========================================================================== */
+.skel {
+  display: inline-block; vertical-align: middle; max-width: 100%; border-radius: 8px;
+  background: linear-gradient(100deg, var(--fill-control) 30%, var(--fill-pressed) 45%, var(--fill-control) 60%) 0 0 / 300% 100%;
+  animation: shimmer 1.5s linear infinite, fade-in .3s .25s both;
+}
+.skel-block { display: block; border-radius: 6px; }
+.skel-pill { display: block; border-radius: var(--r-capsule); }
+.skel-caption { display: flex; justify-content: space-between; margin-top: 6px; }
+.head .skel + p, .head p + p { margin-top: 8px; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+
+#poster:not(.ready) { background: linear-gradient(100deg, #1C1C1E 30%, #2C2C2E 45%, #1C1C1E 60%) 0 0 / 300% 100%; animation: shimmer 1.5s linear infinite; }
+.map-loading #map { background: linear-gradient(100deg, var(--map-bg) 30%, color-mix(in srgb, var(--map-bg) 82%, var(--fg)) 45%, var(--map-bg) 60%) 0 0 / 300% 100%; animation: shimmer 1.8s linear infinite; }
+.leaflet-tile { transition: opacity .35s ease-out !important; }
+
+/* A point you just tapped, while its path is being found */
+.wp-wait::after { width: 14px; height: 14px; background: var(--accent); border: 3px solid #fff; animation: wait-pulse 1s ease-in-out infinite; }
+@keyframes wait-pulse { 50% { scale: 1.5; opacity: .55; } }
+#gpsLine.finding::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--me); animation: wait-pulse 1.1s ease-in-out infinite; }
+
+@media (min-width: 900px) { .tab-pill { top: 12px; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
