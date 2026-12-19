@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Waymark</title>
+  <meta name="description" content="Plan running routes and track your runs.">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light dark">
+  <script>/* set the theme before first paint */try{var t=JSON.parse(localStorage.getItem("theme")||'"auto"');document.documentElement.dataset.theme=t==="dark"||(t==="auto"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light"}catch(e){}</script>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Waymark">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-tab="plan">
+  <div class="mapwrap">
+    <div id="map" aria-label="Map"></div>
+    <button class="fab" id="locate" data-act="locate" aria-label="Go to my location">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4 4 11l7 2 2 7z"/></svg>
+    </button>
+    <div class="chips" id="chips" hidden>
+      <button class="chip" data-act="undo">Undo</button>
+      <button class="chip" data-act="outback">Out and back</button>
+      <button class="chip" data-act="loop">Close loop</button>
+      <button class="chip" data-act="anotherLoop" hidden>Another loop</button>
+    </div>
+  </div>
+
+  <section class="sheet">
+    <div class="view" id="view"></div>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab" role="tab" data-tab="plan">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"/></svg>
+        <span>Plan</span>
+      </button>
+      <button class="tab" role="tab" data-tab="run">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 13V9M10 3h4"/></svg>
+        <span>Run</span>
+      </button>
+      <button class="tab" role="tab" data-tab="history">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+        <span>History</span>
+      </button>
+    </nav>
+  </section>
+
+  <div class="pocket" id="pocket" hidden>
+    <div>
+      <p class="hero"><span id="pDist">0.00</span> <span class="unit" id="pUnit">km</span></p>
+      <p class="pocket-time" id="pTime">0:00</p>
+      <p class="foot" id="pGhost"></p>
+    </div>
+    <button class="pocket-unlock" id="unlock"><span>Hold to unlock</span></button>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin></script>
+  <script src="app.js"></script>
+</body>
+</html>

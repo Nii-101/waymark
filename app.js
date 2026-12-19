@@ -1,0 +1,1208 @@
+/* Waymark — plan running routes, track runs. No build step, no account; data stays in this browser. */
+(() => {
+  'use strict';
+
+  const ACCENT = '#D63A12', INK = '#111113', ME = '#0A7AFF';
+  const ROUTER = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot/';
+  const ELEVATION = 'https://api.open-meteo.com/v1/elevation';
+  const DEFAULT_PACE = 360 / 1000; // seconds per metre (6:00 /km) until there are runs to average
+
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage full or blocked */ } },
+    del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+  };
+
+  /* ---------- Storage (IndexedDB) ---------- */
+  const db = (() => {
+    let opening;
+    const open = () => opening ||= new Promise((res, rej) => {
+      const r = indexedDB.open('waymark', 1);
+      r.onupgradeneeded = () => {
+        r.result.createObjectStore('routes', { keyPath: 'id' });
+        r.result.createObjectStore('runs', { keyPath: 'id' });
+      };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const tx = async (name, mode, fn) => {
+      const d = await open();
+      return new Promise((res, rej) => {
+        const t = d.transaction(name, mode);
+        const rq = fn(t.objectStore(name));
+        t.oncomplete = () => res(rq.result);
+        t.onerror = t.onabort = () => rej(t.error);
+      });
+    };
+    return {
+      all: s => tx(s, 'readonly', o => o.getAll()),
+      put: (s, v) => tx(s, 'readwrite', o => o.put(v)),
+      del: (s, id) => tx(s, 'readwrite', o => o.delete(id)),
+    };
+  })();
+
+  /* ---------- State ---------- */
+  const draft = store.get('plan', null);
+  const state = {
+    tab: 'plan',
+    units: store.get('units', /^en-(US|GB|LR|MM)$/.test(navigator.language) ? 'mi' : 'km'),
+    plan: { wps: draft?.wps || [], legs: draft?.legs || [], snap: draft?.snap ?? true, editId: draft?.editId || null, undo: [] },
+    follow: null,   // { name, line, distance } — the route shown while running
+    run: null,      // the run in progress
+    seg: 'runs',    // History segment
+    detail: null,   // { kind: 'runs' | 'routes', id }
+    replay: null,   // side-by-side playback of one or two runs
+    tokensOn: store.get('tokens', true),   // checkpoint tokens while following a route
+    loopDist: store.get('loopDist', null), // loop generator target, in the current units
+    me: null,       // last GPS fix
+    geo: 'idle',    // idle | finding | ready | denied | unsupported
+    theme: store.get('theme', 'auto'), // auto | light | dark
+  };
+  const data = { routes: [], runs: [] };
+
+  /* ---------- Theme ---------- */
+  const darkMq = matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => state.theme === 'dark' || (state.theme === 'auto' && darkMq.matches);
+  function applyTheme() {
+    document.documentElement.dataset.theme = isDark() ? 'dark' : 'light';
+    $('meta[name="theme-color"]').content = isDark() ? '#1C1C1E' : '#ffffff';
+  }
+  applyTheme();
+  darkMq.addEventListener('change', () => { applyTheme(); showTab(); }); // lines on the map change colour too
+
+  /* ---------- Geometry and formatting ---------- */
+  const rad = d => d * Math.PI / 180;
+  function dist(a, b) {
+    const dLat = rad(b[0] - a[0]), dLng = rad(b[1] - a[1]);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLng / 2) ** 2;
+    return 12742000 * Math.asin(Math.sqrt(h));
+  }
+  const lineLength = pts => pts.reduce((sum, p, i) => i ? sum + dist(pts[i - 1], p) : 0, 0);
+  const unit = () => state.units === 'mi' ? { m: 1609.344, label: 'mi' } : { m: 1000, label: 'km' };
+  const NBSP = ' ';
+
+  const fmtDist = m => (m / unit().m).toFixed(2);
+  const distText = m => `${fmtDist(m)}${NBSP}${unit().label}`;
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+  }
+  function fmtPace(secPerMetre) {
+    const s = secPerMetre * unit().m;
+    return Number.isFinite(s) && s > 0 && s < 3600 ? `${fmtDur(s)}${NBSP}/${unit().label}` : '—';
+  }
+  function durWords(sec) {
+    const min = Math.max(1, Math.round(sec / 60));
+    return min < 60 ? `${min}${NBSP}min` : `${Math.floor(min / 60)}${NBSP}h ${min % 60}${NBSP}min`;
+  }
+  const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+  const fmtDay = t => dayFmt.format(t);
+  const fmtTime = t => timeFmt.format(t);
+
+  function usualPace() {
+    const runs = data.runs.filter(r => r.distance > 500);
+    const d = runs.reduce((s, r) => s + r.distance, 0), t = runs.reduce((s, r) => s + r.duration, 0);
+    return d ? { pace: t / d, yours: true } : { pace: DEFAULT_PACE, yours: false };
+  }
+  function estimate(m) {
+    const { pace, yours } = usualPace();
+    return `About ${durWords(m * pace)} at ${yours ? 'your usual ' : ''}${fmtPace(pace)}`;
+  }
+
+  /* ---------- Elevation ---------- */
+  const fmtElev = m => state.units === 'mi' ? `${Math.round(m * 3.28084)}${NBSP}ft` : `${Math.round(m)}${NBSP}m`;
+
+  /** Up to `max` points spaced evenly along a line, ends included. */
+  function sampleLine(pts, max) {
+    const total = lineLength(pts);
+    if (!total) return [];
+    const n = Math.min(max, Math.max(2, Math.round(total / 40) + 1)), step = total / (n - 1);
+    const out = [[pts[0][0], pts[0][1]]];
+    let acc = 0, next = step;
+    for (let i = 1; i < pts.length && out.length < n - 1; i++) {
+      const a = pts[i - 1], b = pts[i], d = dist(a, b);
+      while (d > 0 && acc + d >= next && out.length < n - 1) {
+        const f = (next - acc) / d;
+        out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+        next += step;
+      }
+      acc += d;
+    }
+    out.push([pts.at(-1)[0], pts.at(-1)[1]]);
+    return out;
+  }
+  /** Climb and descent from a series of heights, ignoring wobble smaller than `threshold` metres. */
+  function summarise(heights, threshold = 3) {
+    let gain = 0, loss = 0, ref = heights[0];
+    for (const h of heights) {
+      const d = h - ref;
+      if (d >= threshold) { gain += d; ref = h; } else if (d <= -threshold) { loss -= d; ref = h; }
+    }
+    return { gain, loss, min: Math.min(...heights), max: Math.max(...heights), profile: heights.map(Math.round) };
+  }
+  /** Ground height along a line, from a terrain model (works for planned routes and recorded runs alike). */
+  async function fetchElevation(pts) {
+    const sample = sampleLine(pts, 300), heights = [];
+    if (sample.length < 2) throw new Error('Too short');
+    for (let i = 0; i < sample.length; i += 100) {
+      const part = sample.slice(i, i + 100);
+      const url = `${ELEVATION}?latitude=${part.map(p => p[0].toFixed(5)).join(',')}&longitude=${part.map(p => p[1].toFixed(5)).join(',')}`;
+      const json = await (await fetch(url, { signal: AbortSignal.timeout(8000) })).json();
+      if (!Array.isArray(json.elevation)) throw new Error('No elevation');
+      heights.push(...json.elevation);
+    }
+    // The terrain model sees rooftops and treetops, so smooth it before adding up climbs.
+    const smooth = heights.map((_, i) => { const w = heights.slice(Math.max(0, i - 2), i + 3); return w.reduce((a, b) => a + b, 0) / w.length; });
+    return summarise(smooth, 4);
+  }
+  /** Fallback for a run when the terrain lookup can't be reached: the phone's own (noisier) GPS altitude. */
+  function gpsElevation(run) {
+    const alt = run.points.map(p => p[5]).filter(v => v != null);
+    if (alt.length < 10) return null;
+    const smooth = alt.map((_, i) => { const w = alt.slice(Math.max(0, i - 4), i + 5); return w.reduce((a, b) => a + b, 0) / w.length; });
+    return summarise(smooth, 5);
+  }
+  const elevBusy = new Set(), elevFailed = new Set();
+  /** Look up elevation for the open run or route once, and keep it with the record. */
+  async function ensureElevation() {
+    const kind = state.detail?.kind, item = currentDetail();
+    if (!item || item.elev || elevBusy.has(item.id) || !navigator.onLine) return;
+    elevBusy.add(item.id); elevFailed.delete(item.id);
+    try {
+      const elev = await fetchElevation(kind === 'routes' ? item.legs.flat() : item.points);
+      const fresh = data[kind].find(x => x.id === item.id);
+      if (fresh) await putItem(kind, { ...fresh, elev });
+    } catch { elevFailed.add(item.id); }
+    elevBusy.delete(item.id);
+    if (state.tab === 'history' && state.detail?.id === item.id && !document.activeElement?.matches('.name-input')) render();
+  }
+  let planElevTimer, planElevToken = 0;
+  function schedulePlanElev() {
+    plan.elev = null; planElevToken++;
+    clearTimeout(planElevTimer);
+    if (plan.legs.length) planElevTimer = setTimeout(async () => {
+      const token = planElevToken;
+      try {
+        const elev = await fetchElevation(planLine());
+        if (token !== planElevToken) return;
+        plan.elev = elev;
+        const el = $('#planElev'); if (el) el.textContent = planElevText();
+      } catch { /* offline or unreachable: the plan still works without it */ }
+    }, 900);
+  }
+  const planElevText = () => plan.elev ? `Climbs ${fmtElev(plan.elev.gain)}, drops ${fmtElev(plan.elev.loss)}` : NBSP;
+  function profileSvg(e) {
+    const h = e.profile, lo = Math.min(...h), range = Math.max(...h) - lo;
+    const span = Math.max(20, range), pad = (span - range) / 2; // a flat route should look flat, and sit mid-chart
+    const pts = h.map((v, i) => `${(i / (h.length - 1) * 300).toFixed(1)},${(60 - (v - lo + pad) / span * 52).toFixed(1)}`);
+    return `<figure class="profile-wrap">
+      <svg class="profile" viewBox="0 0 300 64" preserveAspectRatio="none" role="img" aria-label="Elevation along the route">
+        <path class="area" d="M0,64 L${pts.join(' L')} L300,64 Z"/><path class="line" d="M${pts.join(' L')}"/></svg>
+      <figcaption class="foot"><span>Low ${fmtElev(e.min)}</span><span>High ${fmtElev(e.max)}</span></figcaption></figure>`;
+  }
+  function elevBlock(item) {
+    const noLookup = elevFailed.has(item.id) || !navigator.onLine;
+    const e = item.elev || (noLookup && state.detail.kind === 'runs' ? gpsElevation(item) : null);
+    return `
+      <div class="row"><span class="muted">Climb</span><span class="value">${e ? fmtElev(e.gain) : '—'}</span></div>
+      <div class="row"><span class="muted">Descent</span><span class="value">${e ? fmtElev(e.loss) : '—'}</span></div>
+      ${e ? profileSvg(e) : noLookup ? '' : '<div class="profile-wrap" aria-hidden="true"></div>'}`;
+  }
+
+  /* ---------- Map ---------- */
+  const startView = store.get('view', { c: [25, 0], z: 2 });
+  const map = L.map('map', { zoomControl: false, attributionControl: false }).setView(startView.c, startView.z);
+  L.control.attribution({ position: 'topleft', prefix: false }).addTo(map);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, crossOrigin: true,
+    attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
+  }).addTo(map);
+  if (matchMedia('(min-width: 900px)').matches) L.control.zoom({ position: 'topright' }).addTo(map);
+  map.on('moveend', () => { const c = map.getCenter(); store.set('view', { c: [c.lat, c.lng], z: map.getZoom() }); });
+  new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($('#map'));
+
+  const layers = { plan: L.layerGroup(), run: L.layerGroup(), history: L.layerGroup() };
+  const meLayer = L.layerGroup().addTo(map);
+  let followMe = false;
+  map.on('dragstart', () => { followMe = false; });
+
+  const pair = p => [p[0], p[1]]; // run points carry time too; Leaflet wants bare [lat, lng]
+  function drawLine(group, pts, o = {}) {
+    if (pts.length < 2) return [];
+    pts = pts.map(pair);
+    const dark = isDark();
+    const casing = L.polyline(pts, { color: dark ? '#000' : '#fff', weight: 9, opacity: dark ? .55 : .9, interactive: false }).addTo(group);
+    const line = L.polyline(pts, { color: o.color || (dark ? '#FF5A2E' : ACCENT), weight: 5, dashArray: o.dashed ? '1 10' : null, interactive: false }).addTo(group);
+    return [casing, line];
+  }
+  function dot(group, ll, kind) {
+    const styles = {
+      start: { radius: 7, color: '#fff', weight: 3, fillColor: INK, fillOpacity: 1 },
+      end: { radius: 7, color: ACCENT, weight: 4, fillColor: '#fff', fillOpacity: 1 },
+      mid: { radius: 4, color: INK, weight: 2, fillColor: '#fff', fillOpacity: 1 },
+    };
+    L.circleMarker(pair(ll), { ...styles[kind], interactive: false }).addTo(group);
+  }
+  function unitMarks(group, pts) {
+    const step = unit().m;
+    let acc = 0, next = step, n = 1;
+    for (let i = 1; i < pts.length && n <= 200; i++) {
+      const d = dist(pts[i - 1], pts[i]);
+      while (d > 0 && acc + d >= next) {
+        const f = (next - acc) / d, a = pts[i - 1], b = pts[i];
+        L.marker([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], {
+          icon: L.divIcon({ className: 'mark', html: String(n), iconSize: [22, 22] }), interactive: false, keyboard: false,
+        }).addTo(group);
+        n++; next += step;
+      }
+      acc += d;
+    }
+  }
+  function fitTo(pts) {
+    if (!pts.length) return;
+    pts = pts.map(pair);
+    requestAnimationFrame(() => {
+      map.invalidateSize({ pan: false });
+      if (pts.length === 1) map.setView(pts[0], Math.max(map.getZoom(), 15));
+      else map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [48, 64], paddingBottomRight: [48, 112], maxZoom: 17 }); // room for the chips and the sheet's corners
+    });
+  }
+  const segments = points => {
+    const out = [];
+    for (const p of points) (out[p[3]] ||= []).push(p);
+    return out.filter(Boolean);
+  };
+
+  /* ---------- Location ---------- */
+  let watchId = null, centreOnFix = false;
+  function startGeo() {
+    if (!('geolocation' in navigator)) { state.geo = 'unsupported'; return; }
+    if (watchId != null) return;
+    if (state.geo !== 'ready') state.geo = 'finding';
+    watchId = navigator.geolocation.watchPosition(onFix, onGeoError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+  }
+  function onFix(pos) {
+    const first = !state.me;
+    state.me = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy };
+    state.geo = 'ready';
+    const ll = [state.me.lat, state.me.lng];
+    meLayer.clearLayers();
+    L.circle(ll, { radius: state.me.acc, stroke: false, fillColor: ME, fillOpacity: .12, interactive: false }).addTo(meLayer);
+    L.circleMarker(ll, { radius: 7, color: '#fff', weight: 3, fillColor: ME, fillOpacity: 1, interactive: false }).addTo(meLayer);
+    if (centreOnFix || (first && map.getZoom() < 5)) { map.setView(ll, Math.max(map.getZoom(), 16)); centreOnFix = false; }
+    else if (followMe && state.tab === 'run') map.panTo(ll);
+    trackFix(pos);
+    if (first) render(); else updateGpsLine();
+  }
+  function onGeoError(err) {
+    if (err.code !== 1) return; // unavailable or timed out: the watch keeps trying
+    navigator.geolocation.clearWatch(watchId); watchId = null;
+    state.geo = 'denied';
+    if (state.tab === 'run') render();
+    else toast('Location is off for this site. Allow it in your browser settings.');
+  }
+  function locate() {
+    followMe = true;
+    if (state.me) map.setView([state.me.lat, state.me.lng], Math.max(map.getZoom(), 16));
+    else { centreOnFix = true; if (state.geo === 'denied') state.geo = 'idle'; startGeo(); }
+    if (state.geo === 'unsupported') toast('This browser can’t share your location.');
+  }
+  function gpsText() {
+    if (state.geo === 'ready') {
+      const acc = Math.round(state.me.acc);
+      return acc > 35 ? `Weak GPS signal, accurate to ${acc}${NBSP}m` : `GPS ready, accurate to ${acc}${NBSP}m`;
+    }
+    return 'Finding GPS…';
+  }
+  function updateGpsLine() { const el = $('#gpsLine'); if (el) el.textContent = gpsText(); }
+
+  /* ---------- Planner ---------- */
+  const plan = state.plan;
+  const planLine = () => plan.legs.flat();
+  const planClosed = () => plan.wps.length > 1 && dist(plan.wps[0], plan.wps.at(-1)) < 15;
+  let planQueue = Promise.resolve(), offlineNoted = false;
+
+  function snapshot() {
+    plan.undo.push({ wps: plan.wps.slice(), legs: plan.legs.slice() });
+    if (plan.undo.length > 100) plan.undo.shift();
+  }
+  function planChanged() {
+    store.set('plan', { wps: plan.wps, legs: plan.legs, snap: plan.snap, editId: plan.editId });
+    plan.loop = null; // a hand edit ends "Another loop"
+    schedulePlanElev();
+    drawPlan();
+    if (state.tab === 'plan') render();
+  }
+  async function routeLeg(a, b) {
+    const res = await fetch(`${ROUTER}${a[1]},${a[0]};${b[1]},${b[0]}?overview=full&geometries=geojson`, { signal: AbortSignal.timeout(8000) });
+    const json = await res.json();
+    if (json.code !== 'Ok' || !json.routes?.length) throw new Error('No path found');
+    return json.routes[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+  }
+  /** The line between two points: along paths when "Follow paths" is on and reachable, else straight. */
+  async function legBetween(a, b) {
+    if (!plan.snap) return [a, b];
+    if (!navigator.onLine) {
+      if (!offlineNoted) { toast('You’re offline. Points join with straight lines.'); offlineNoted = true; }
+      return [a, b];
+    }
+    try { return await routeLeg(a, b); }
+    catch { toast('Couldn’t find a path there. Joined with a straight line.'); return [a, b]; }
+  }
+  async function addPoint(ll) {
+    snapshot();
+    if (!plan.wps.length) { plan.wps.push(ll); return planChanged(); }
+    const leg = await legBetween(plan.wps.at(-1), ll);
+    if (plan.wps.length === 1) plan.wps[0] = leg[0]; // the first point moves onto the path
+    plan.legs.push(leg);
+    plan.wps.push(leg.at(-1));
+    planChanged();
+  }
+  /** Move point i and redraw the legs on either side of it. */
+  async function moveWaypoint(i, ll) {
+    const last = plan.wps.length - 1;
+    if (i > last) return;
+    snapshot();
+    const wps = plan.wps.slice(), legs = plan.legs.slice();
+    let p = ll;
+    if (i > 0) { legs[i - 1] = await legBetween(wps[i - 1], p); p = legs[i - 1].at(-1); }
+    if (i < last) { legs[i] = await legBetween(p, wps[i + 1]); if (i === 0) p = legs[i][0]; }
+    wps[i] = p;
+    plan.wps = wps; plan.legs = legs;
+    planChanged();
+  }
+  function wpMarker(group, i, kind) {
+    const m = L.marker(plan.wps[i], {
+      icon: L.divIcon({ className: `wp wp-${kind}`, iconSize: [36, 36] }),
+      draggable: true, keyboard: false, zIndexOffset: { start: 1000, end: 500, mid: 0 }[kind],
+    }).addTo(group);
+    m.on('dragend', () => {
+      const ll = m.getLatLng();
+      planQueue = planQueue.then(() => moveWaypoint(i, [ll.lat, ll.lng])).catch(() => {});
+    });
+  }
+  const queuePoint = ll => { planQueue = planQueue.then(() => addPoint(ll)).catch(() => {}); };
+  map.on('click', e => { if (state.tab === 'plan') queuePoint([e.latlng.lat, e.latlng.lng]); });
+
+  function undoPlan() {
+    const prev = plan.undo.pop();
+    if (!prev) return;
+    plan.wps = prev.wps; plan.legs = prev.legs;
+    planChanged();
+  }
+  function outAndBack() {
+    if (!plan.legs.length) return;
+    snapshot();
+    const back = plan.legs.slice().reverse().map(leg => leg.slice().reverse());
+    plan.wps = plan.wps.concat(plan.wps.slice(0, -1).reverse());
+    plan.legs = plan.legs.concat(back);
+    planChanged();
+  }
+  function clearPlan() {
+    if (!plan.wps.length) return;
+    snapshot();
+    plan.wps = []; plan.legs = []; plan.editId = null;
+    planChanged();
+    toast('Route cleared', { label: 'Undo', fn: undoPlan });
+  }
+  function drawPlan() {
+    const g = layers.plan; g.clearLayers();
+    const line = planLine();
+    drawLine(g, line);
+    unitMarks(g, line);
+    const last = plan.wps.length - 1;
+    plan.wps.forEach((p, i) => wpMarker(g, i, i === 0 ? 'start' : i === last ? 'end' : 'mid'));
+  }
+  async function saveRoute() {
+    if (plan.legs.length < 1) return;
+    const d = lineLength(planLine());
+    const old = plan.editId && data.routes.find(r => r.id === plan.editId);
+    const route = {
+      id: old?.id || uid(), created: old?.created || Date.now(),
+      name: old?.name || `${distText(d)} route`,
+      wps: plan.wps, legs: plan.legs, distance: d, elev: plan.elev || null,
+    };
+    await putItem('routes', route);
+    plan.editId = route.id;
+    store.set('plan', { wps: plan.wps, legs: plan.legs, snap: plan.snap, editId: plan.editId });
+    toast('Route saved');
+  }
+
+  /* ---------- Run tracking ---------- */
+  let ticker = null, wakeLock = null, lastDraft = 0, trackLines = [];
+  const elapsedMs = r => r.before + (r.paused ? 0 : Date.now() - r.resumedAt);
+
+  async function holdScreen(on) {
+    try {
+      if (on && 'wakeLock' in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch { /* the browser refused; tracking still works while the screen is on */ }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) saveRunDraft(true);
+    else if (state.run && !state.run.paused) holdScreen(true);
+  });
+
+  function startRun() {
+    state.run = { started: Date.now(), before: 0, resumedAt: Date.now(), paused: false, seg: 0, points: [], distance: 0, routeName: state.follow?.name || null,
+      routeId: state.follow?.id || null, ghostId: bestOf(effortsOf(state.follow?.id))?.id || null,
+      tokens: state.follow && state.tokensOn ? tokensAlong(state.follow.line) : null };
+    armSound();
+    beginRunUi();
+    followMe = true;
+    if (state.me) map.setView([state.me.lat, state.me.lng], Math.max(map.getZoom(), 16));
+  }
+  function beginRunUi() {
+    document.body.classList.add('running');
+    clearInterval(ticker);
+    ticker = setInterval(updateRunStats, 1000);
+    holdScreen(!state.run.paused);
+    drawRun(); render();
+  }
+  function pauseRun() {
+    const r = state.run;
+    r.before = elapsedMs(r); r.paused = true;
+    holdScreen(false); saveRunDraft(true); render();
+  }
+  function resumeRun() {
+    const r = state.run;
+    r.paused = false; r.resumedAt = Date.now(); r.seg++;
+    followMe = true; armSound();
+    holdScreen(true); render();
+  }
+  function trackFix(pos) {
+    const r = state.run;
+    if (!r || r.paused || pos.coords.accuracy > 35) return;
+    const p = [pos.coords.latitude, pos.coords.longitude, Date.now(), r.seg, elapsedMs(r), pos.coords.altitude ?? null];
+    collectTokens(r, p);
+    const last = r.points.at(-1);
+    if (last && last[3] === r.seg) {
+      const d = dist(last, p), dt = (p[2] - last[2]) / 1000;
+      if (d < 4) return;                      // standing still, or GPS jitter
+      if (dt > 0 && d / dt > 12) return;      // faster than any runner: a bad fix
+      r.distance += d;
+    }
+    r.points.push(p);
+    const lines = trackLines[r.seg];
+    if (lines?.length) lines.forEach(l => l.addLatLng(pair(p)));
+    else drawRun();
+    updateRunStats();
+    saveRunDraft();
+  }
+  function saveRunDraft(force) {
+    if (!state.run) return;
+    if (!force && Date.now() - lastDraft < 5000) return;
+    lastDraft = Date.now();
+    const r = state.run;
+    store.set('run', { ...r, before: elapsedMs(r), follow: state.follow });
+  }
+  async function finishRun() {
+    const r = state.run;
+    const record = { id: uid(), started: r.started, duration: elapsedMs(r) / 1000, distance: r.distance, points: r.points, routeName: r.routeName, routeId: r.routeId || null,
+      tokens: r.tokens ? { got: r.tokens.filter(t => t.got).length, of: r.tokens.length } : null };
+    state.run = null; state.follow = null; trackLines = [];
+    clearInterval(ticker); holdScreen(false); store.del('run');
+    document.body.classList.remove('running');
+    if (record.points.length < 2) {
+      drawRun(); render();
+      return toast('Run not saved. No GPS points were recorded.');
+    }
+    await putItem('runs', record);
+    state.tab = 'history'; state.seg = 'runs'; state.detail = { kind: 'runs', id: record.id };
+    showTab(); toast('Run saved');
+  }
+  function drawRun() {
+    const g = layers.run; g.clearLayers(); trackLines = [];
+    if (state.follow) {
+      drawLine(g, state.follow.line, { color: isDark() ? '#fff' : INK, dashed: true });
+      dot(g, state.follow.line[0], 'start');
+    }
+    if (state.run?.tokens) drawTokens(g, state.run.tokens);
+    else if (state.follow && state.tokensOn && !state.run) drawTokens(g, tokensAlong(state.follow.line));
+    if (state.run) segments(state.run.points).forEach(seg => {
+      trackLines[seg[0][3]] = seg.length > 1 ? drawLine(g, seg) : [];
+    });
+    const ghost = ghostRun();
+    ghostMarker = ghost ? L.circleMarker(pair(ghost.points[0]), { radius: 8, color: INK, weight: 3, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(g) : null;
+  }
+  /** Your best earlier run on the route being followed: it moves on the map at the pace you ran then. */
+  let ghostMarker = null;
+  const ghostRun = () => state.run?.ghostId ? data.runs.find(x => x.id === state.run.ghostId) : null;
+  function ghostText(r, ms) {
+    const ghost = ghostRun(); if (!ghost) return '';
+    const tl = effort(ghost).tl;
+    ghostMarker?.setLatLng(at(tl, 'e', ms).ll);
+    if (r.distance < 20) return `Racing your best, ${fmtDur(ghost.duration)}`;
+    if (r.distance >= tl.at(-1).d) return 'Past the end of your best run';
+    const delta = (at(tl, 'd', r.distance).e - ms) / 1000; // when the ghost was here, minus now
+    return Math.abs(delta) < 1 ? 'Level with your best' : `${fmtDur(Math.abs(delta))} ${delta > 0 ? 'ahead of' : 'behind'} your best`;
+  }
+  function updateRunStats() {
+    const r = state.run; if (!r || !$('#rDist')) return;
+    const sec = elapsedMs(r) / 1000;
+    $('#rDist').textContent = fmtDist(r.distance);
+    $('#rTime').textContent = fmtDur(sec);
+    $('#rPace').textContent = r.distance > 20 ? fmtPace(sec / r.distance) : '—';
+    $('#pDist').textContent = fmtDist(r.distance);
+    $('#pUnit').textContent = unit().label;
+    $('#pTime').textContent = fmtDur(sec);
+    if ($('#rTok')) $('#rTok').textContent = tokenCount(r);
+    const g = ghostText(r, sec * 1000);
+    if ($('#ghostLine')) $('#ghostLine').textContent = g;
+    $('#pGhost').textContent = g;
+  }
+
+  /* Pocket mode: the screen has to stay on for GPS, so black it out and ignore touches until a deliberate hold. */
+  const pocket = $('#pocket'), unlockBtn = $('#unlock');
+  let holdTimer = null;
+  function lockScreen() {
+    pocket.hidden = false;
+    $('.sheet').inert = $('.mapwrap').inert = true;
+    updateRunStats(); unlockBtn.focus();
+  }
+  function unlockScreen() {
+    endHold();
+    pocket.hidden = true;
+    $('.sheet').inert = $('.mapwrap').inert = false;
+  }
+  function endHold() { clearTimeout(holdTimer); unlockBtn.classList.remove('holding'); }
+  unlockBtn.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    unlockBtn.classList.add('holding');
+    holdTimer = setTimeout(unlockScreen, 900);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) unlockBtn.addEventListener(ev, endHold);
+  unlockBtn.addEventListener('click', e => { if (e.detail === 0) unlockScreen(); }); // keyboard and screen readers
+  pocket.addEventListener('contextmenu', e => e.preventDefault());
+  function restoreRun() {
+    const saved = store.get('run', null);
+    if (!saved?.started) return;
+    state.follow = saved.follow || null;
+    state.run = { ...saved, paused: true, resumedAt: Date.now() };
+    delete state.run.follow;
+    state.tab = 'run';
+    beginRunUi(); showTab();
+    fitTo(state.run.points);
+    toast('Run restored. Resume when you’re ready.');
+  }
+
+  /* ---------- Loop generator ---------- */
+  const offset = (ll, bearing, metres) => [
+    ll[0] + metres * Math.cos(rad(bearing)) / 111320,
+    ll[1] + metres * Math.sin(rad(bearing)) / (111320 * Math.cos(rad(ll[0]))),
+  ];
+  const loopTarget = () => state.loopDist ?? (state.units === 'mi' ? 3 : 5);
+  let loopTry = 0, loopBusy = false;
+  /**
+   * A round trip of about the asked distance: a triangle of paths from the start, resized until its
+   * length is close. Each "Another loop" turns the triangle and flips its direction.
+   */
+  async function suggestLoop(again) {
+    if (loopBusy) return;
+    const field = $('#loopDist');
+    if (field) { const v = parseFloat(field.value); if (v >= 0.5 && v <= 60) { state.loopDist = v; store.set('loopDist', v); } }
+    if (!navigator.onLine) return toast('Loop suggestions need a connection.');
+    const target = loopTarget() * unit().m;
+    let start = again && plan.loop ? plan.loop.start : null;
+    if (!start) {
+      const c = map.getCenter();
+      start = state.me && map.getBounds().contains([state.me.lat, state.me.lng]) ? [state.me.lat, state.me.lng] : [c.lat, c.lng];
+    }
+    const bearing = (loopTry * 100 + 20) % 360, turn = loopTry % 2 ? -1 : 1; loopTry++;
+    loopBusy = true; render();
+    try {
+      let radius = target / 6.75, best = null;
+      for (let i = 0; i < 3; i++) {
+        const centre = offset(start, bearing, radius);
+        const l1 = await routeLeg(start, offset(centre, bearing + 180 + turn * 120, radius));
+        const l2 = await routeLeg(l1.at(-1), offset(centre, bearing + 180 + turn * 240, radius));
+        const l3 = await routeLeg(l2.at(-1), l1[0]);
+        const len = lineLength([l1, l2, l3].flat());
+        if (!best || Math.abs(len - target) < Math.abs(best.len - target)) best = { legs: [l1, l2, l3], len };
+        if (Math.abs(len - target) / target < 0.08) break;
+        radius *= Math.min(1.6, Math.max(0.5, target / len));
+      }
+      snapshot();
+      plan.legs = best.legs; plan.wps = [best.legs[0][0], best.legs[0].at(-1), best.legs[1].at(-1), best.legs[2].at(-1)];
+      plan.editId = null;
+      loopBusy = false;
+      planChanged();
+      plan.loop = { start }; render();
+      fitTo(planLine());
+      toast(`Loop suggested, ${distText(best.len)}`);
+    } catch {
+      loopBusy = false; render();
+      toast('Couldn’t find a loop there. Move the map to somewhere with paths and try again.');
+    }
+  }
+
+  /* ---------- Checkpoint tokens ---------- */
+  const TOKEN_GAP = 400, TOKEN_REACH = 25; // metres
+  /** One token every 400 m along a line, and one at the finish. */
+  function tokensAlong(line) {
+    const out = [];
+    let acc = 0, next = TOKEN_GAP;
+    for (let i = 1; i < line.length; i++) {
+      const a = line[i - 1], b = line[i], d = dist(a, b);
+      while (d > 0 && acc + d >= next) {
+        const f = (next - acc) / d;
+        out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+        next += TOKEN_GAP;
+      }
+      acc += d;
+    }
+    if (out.length && acc - (next - TOKEN_GAP) < 150) out.pop(); // too close to the finish token
+    out.push([line.at(-1)[0], line.at(-1)[1]]);
+    return out.map(ll => ({ ll, got: false }));
+  }
+  const tokenCount = r => r.tokens ? `${r.tokens.filter(t => t.got).length}/${r.tokens.length}` : '';
+  let audio;
+  function chime() {
+    try {
+      const t = audio.currentTime;
+      [880, 1320].forEach((freq, i) => {
+        const osc = audio.createOscillator(), gain = audio.createGain(), at0 = t + i * 0.09;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, at0);
+        gain.gain.exponentialRampToValueAtTime(0.25, at0 + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, at0 + 0.18);
+        osc.connect(gain).connect(audio.destination);
+        osc.start(at0); osc.stop(at0 + 0.2);
+      });
+    } catch { /* no sound available */ }
+  }
+  /** Sound has to be switched on from a tap, so do it when a run starts or resumes. */
+  function armSound() { try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* ignore */ } }
+  /** Pick up tokens within reach. Only the next few count, so a loop's far side isn't collected early. */
+  function collectTokens(r, p) {
+    if (!r.tokens) return;
+    const first = r.tokens.findIndex(t => !t.got);
+    if (first < 0) return;
+    let n = 0;
+    for (let i = first; i < Math.min(r.tokens.length, first + 3); i++) {
+      if (!r.tokens[i].got && dist(r.tokens[i].ll, p) <= TOKEN_REACH) { r.tokens[i].got = true; n++; }
+    }
+    if (!n) return;
+    navigator.vibrate?.(n === 1 ? 60 : [60, 40, 60]);
+    chime(); drawRun(); updateRunStats();
+    const el = $('#rTok'); if (el) { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+    if (r.tokens.every(t => t.got)) toast(`All ${r.tokens.length} tokens collected`);
+  }
+  const TOKEN_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5 2.1 4.400 4.800.6-3.500 3.300.9 4.700L12 15.700 7.700 18l.9-4.700L5.100 10l4.800-.6z"/></svg>';
+  function drawTokens(group, tokens) {
+    const next = tokens.findIndex(t => !t.got);
+    tokens.forEach((t, i) => L.marker(t.ll, {
+      icon: L.divIcon({ className: `token ${t.got ? 'got' : ''} ${i === next ? 'next' : ''}`, html: t.got ? '' : TOKEN_STAR, iconSize: [26, 26] }),
+      interactive: false, keyboard: false, zIndexOffset: t.got ? -100 : 100,
+    }).addTo(group));
+  }
+
+  /* ---------- GPX import ---------- */
+  function parseGpx(text) {
+    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    if (doc.querySelector('parsererror')) throw new Error('Not XML');
+    const name = doc.querySelector('trk > name, rte > name, metadata > name')?.textContent.trim() || '';
+    let groups = [...doc.querySelectorAll('trkseg')].map(seg => [...seg.querySelectorAll('trkpt')]);
+    if (!groups.flat().length) groups = [...doc.querySelectorAll('rte')].map(rte => [...rte.querySelectorAll('rtept')]);
+    const segs = groups.map(group => group.map(pt => ({
+      lat: parseFloat(pt.getAttribute('lat')), lng: parseFloat(pt.getAttribute('lon')),
+      t: Date.parse(pt.querySelector('time')?.textContent || ''), ele: parseFloat(pt.querySelector('ele')?.textContent),
+    })).filter(p => Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180)).filter(seg => seg.length);
+    return { name, segs };
+  }
+  /** A file with timestamps becomes a run; one without becomes a route. */
+  async function importGpx(file) {
+    try {
+      if (file.size > 30e6) throw new Error('Too large');
+      const { name, segs } = parseGpx(await file.text()), all = segs.flat();
+      if (all.length < 2) throw new Error('No points');
+      const title = (name || file.name.replace(/\.gpx$/i, '')).slice(0, 60);
+      const timed = all.every(p => Number.isFinite(p.t)) && all.at(-1).t > all[0].t;
+      if (timed) {
+        const t0 = all[0].t, points = [];
+        let distance = 0;
+        segs.forEach((seg, si) => seg.forEach((p, i) => {
+          if (i) distance += dist([seg[i - 1].lat, seg[i - 1].lng], [p.lat, p.lng]);
+          points.push([p.lat, p.lng, p.t, si, p.t - t0, Number.isFinite(p.ele) ? p.ele : null]);
+        }));
+        const run = { id: uid(), started: t0, duration: (all.at(-1).t - t0) / 1000, distance, points, routeName: null, routeId: null, imported: title };
+        await putItem('runs', run);
+        stopReplay(); state.tab = 'history'; state.seg = 'runs'; state.detail = { kind: 'runs', id: run.id };
+        showTab(); toast('Run imported');
+      } else {
+        const line = all.map(p => [p.lat, p.lng]);
+        const route = { id: uid(), created: Date.now(), name: title || 'Imported route', wps: [line[0], line.at(-1)], legs: [line], distance: lineLength(line), elev: null };
+        await putItem('routes', route);
+        stopReplay(); state.tab = 'history'; state.seg = 'routes'; state.detail = { kind: 'routes', id: route.id };
+        showTab(); toast('Route imported');
+      }
+    } catch { toast('Couldn’t read that file. Choose a GPX file with a track or route in it.'); }
+  }
+  const gpxPicker = Object.assign(document.createElement('input'), { type: 'file', id: 'gpxFile', accept: '.gpx,application/gpx+xml,application/xml,text/xml', hidden: true });
+  gpxPicker.addEventListener('change', () => { if (gpxPicker.files[0]) importGpx(gpxPicker.files[0]); gpxPicker.value = ''; });
+  document.body.append(gpxPicker);
+
+  /* ---------- Efforts, rests and ghosts ---------- */
+  /** A run as a timeline: distance covered (d), moving time (e) and clock time since the start (w), in ms. */
+  function timeline(run) {
+    const pts = run.points, t0 = pts[0][2], tl = [];
+    let d = 0;
+    pts.forEach((p, i) => {
+      if (i && pts[i - 1][3] === p[3]) d += dist(pts[i - 1], p);
+      tl.push({ ll: [p[0], p[1]], d, e: p[4], w: p[2] - t0 });
+    });
+    return tl;
+  }
+  /** Where a timeline is when `key` (w, e or d) reaches v. */
+  function at(tl, key, v) {
+    if (v <= tl[0][key]) return tl[0];
+    if (v >= tl.at(-1)[key]) return { ...tl.at(-1), done: true };
+    let lo = 0, hi = tl.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (tl[mid][key] <= v) lo = mid; else hi = mid; }
+    const a = tl[lo], b = tl[hi], f = (v - a[key]) / ((b[key] - a[key]) || 1), mix = k => a[k] + (b[k] - a[k]) * f;
+    return { ll: [a.ll[0] + (b.ll[0] - a.ll[0]) * f, a.ll[1] + (b.ll[1] - a.ll[1]) * f], d: mix('d'), e: mix('e'), w: mix('w') };
+  }
+  const effortCache = new Map();
+  /** Timeline plus rests: any stretch of 15 s or more spent paused or standing (under 0.7 m/s). */
+  function effort(run) {
+    if (effortCache.has(run.id)) return effortCache.get(run.id);
+    const tl = timeline(run), rests = [];
+    for (let i = 1; i < tl.length; i++) {
+      const dw = tl[i].w - tl[i - 1].w, dd = tl[i].d - tl[i - 1].d;
+      if (dw >= 15000 && dd / (dw / 1000) < 0.7) rests.push({ ll: tl[i - 1].ll, w: tl[i - 1].w, dur: dw });
+    }
+    const total = tl.at(-1).w, rested = rests.reduce((sum, r) => sum + r.dur, 0);
+    const out = { tl, rests, total, rested, moving: total - rested };
+    effortCache.set(run.id, out);
+    return out;
+  }
+  const restText = e => e.rests.length ? `Rested ${fmtDur(e.rested / 1000)} in ${e.rests.length} ${e.rests.length === 1 ? 'stop' : 'stops'}` : 'No rests';
+  const effortsOf = routeId => routeId ? data.runs.filter(r => r.routeId === routeId) : [];
+  const bestOf = runs => runs.reduce((best, r) => !best || r.duration < best.duration ? r : best, null);
+
+  /* Replay: one run, or two on the same route, played back on the clock so rests show as the dot standing still. */
+  function startReplay(run, other) {
+    const runs = other ? [run, other] : [run];
+    const efforts = runs.map(effort), total = Math.max(...efforts.map(e => e.total), 1000);
+    state.replay = { runs, efforts, total, t: 0, rate: Math.max(1, total / 40000), playing: !matchMedia('(prefers-reduced-motion: reduce)').matches, last: 0, markers: [], raf: 0 };
+    state.tab = 'history';
+    showTab();
+    if (state.replay.playing) state.replay.raf = requestAnimationFrame(replayTick);
+  }
+  function stopReplay() {
+    if (!state.replay) return;
+    cancelAnimationFrame(state.replay.raf);
+    state.replay = null;
+  }
+  function drawReplay() {
+    const g = layers.history, r = state.replay; g.clearLayers(); r.markers = [];
+    const ghostColor = isDark() ? '#fff' : INK;
+    [...r.runs.keys()].reverse().forEach(k => {       // the ghost goes underneath
+      segments(r.runs[k].points).forEach(seg => drawLine(g, seg, k ? { color: ghostColor, dashed: true } : {}));
+      r.efforts[k].rests.forEach(rest => L.marker(rest.ll, {
+        icon: L.divIcon({ className: `mark rest ${k ? 'rest-ghost' : ''}`, html: fmtDur(rest.dur / 1000), iconSize: [44, 22] }), interactive: false, keyboard: false,
+      }).addTo(g));
+    });
+    r.runs.forEach((run, k) => {
+      r.markers[k] = L.circleMarker(pair(run.points[0]), k
+        ? { radius: 8, color: INK, weight: 3, fillColor: '#fff', fillOpacity: 1, interactive: false }
+        : { radius: 8, color: '#fff', weight: 3, fillColor: ACCENT, fillOpacity: 1, interactive: false }).addTo(g);
+    });
+    r.markers[0].bringToFront();
+    fitTo(r.runs.flatMap(run => run.points));
+  }
+  function replayTick(now) {
+    const r = state.replay; if (!r) return;
+    if (r.last) r.t = Math.min(r.total, r.t + (now - r.last) * r.rate);
+    r.last = now;
+    if (r.t >= r.total) r.playing = false;
+    paintReplay();
+    if (r.playing) r.raf = requestAnimationFrame(replayTick); else r.last = 0;
+  }
+  function paintReplay() {
+    const r = state.replay; if (!r || !$('#rpClock')) return;
+    const pos = r.efforts.map(e => at(e.tl, 'w', r.t));
+    pos.forEach((p, k) => { r.markers[k]?.setLatLng(p.ll); $(`#rpD${k}`).textContent = distText(p.d); });
+    $('#rpClock').textContent = fmtDur(r.t / 1000);
+    $('#rpSeek').value = Math.round(r.t / r.total * 1000);
+    $('#playBtn').textContent = r.playing ? 'Pause' : r.t >= r.total ? 'Replay' : 'Play';
+    const resting = r.efforts[0].rests.some(x => r.t >= x.w && r.t < x.w + x.dur);
+    let gap = '';
+    if (pos[1] && Math.abs(pos[0].d - pos[1].d) > 5) {
+      // how long ago the one in front was where the one behind is now
+      const ahead = pos[0].d > pos[1].d, lead = r.efforts[ahead ? 0 : 1].tl, behind = pos[ahead ? 1 : 0];
+      gap = `${fmtDur((r.t - at(lead, 'd', behind.d).w) / 1000)} ${ahead ? 'ahead' : 'behind'}`;
+    } else if (pos[1]) gap = 'Level';
+    $('#rpGap').textContent = [pos[0].done ? 'Finished' : resting ? 'Resting' : '', gap].filter(Boolean).join(' · ') || NBSP;
+  }
+  function viewReplay() {
+    const r = state.replay, two = r.runs.length > 1;
+    const head = (run, k) => `<th><span class="sw ${k ? 'sw-ghost' : ''}"></span>${fmtDay(run.started)}<br><span class="foot">${fmtTime(run.started)}</span></th>`;
+    const line = (label, fn) => `<tr><td>${label}</td>${r.efforts.map((e, k) => `<td>${fn(e, r.runs[k], k)}</td>`).join('')}</tr>`;
+    return `
+      <button class="back" data-act="endReplay">${svg('left')}Back</button>
+      <div class="replay-bar">
+        <button class="btn btn-auto" id="playBtn" data-act="togglePlay">Pause</button>
+        <p class="title" id="rpClock">0:00</p>
+        <input type="range" id="rpSeek" min="0" max="1000" value="0" aria-label="Position in the replay">
+      </div>
+      <p class="muted" id="rpGap">${NBSP}</p>
+      <table class="compare">
+        <thead><tr><th></th>${r.runs.map(head).join('')}</tr></thead>
+        <tbody>
+          ${line('Distance', (e, run, k) => `<span id="rpD${k}">${distText(0)}</span>`)}
+          ${line('Total time', e => fmtDur(e.total / 1000))}
+          ${line('Moving', e => fmtDur(e.moving / 1000))}
+          ${line('Rested', e => fmtDur(e.rested / 1000))}
+          ${line('Stops', e => e.rests.length)}
+        </tbody>
+      </table>
+      ${two ? '' : '<p class="foot">Run a saved route more than once to race your earlier efforts here.</p>'}`;
+  }
+
+  /* ---------- History ---------- */
+  const byNewest = { runs: (a, b) => b.started - a.started, routes: (a, b) => b.created - a.created };
+  async function putItem(kind, item) {
+    await db.put(kind, item);
+    const i = data[kind].findIndex(x => x.id === item.id);
+    if (i >= 0) data[kind][i] = item; else data[kind].push(item);
+    data[kind].sort(byNewest[kind]);
+  }
+  const currentDetail = () => state.detail && data[state.detail.kind].find(x => x.id === state.detail.id);
+
+  async function deleteDetail() {
+    const kind = state.detail.kind, item = currentDetail();
+    await db.del(kind, item.id);
+    data[kind] = data[kind].filter(x => x.id !== item.id);
+    state.detail = null; showTab();
+    toast(kind === 'runs' ? 'Run deleted' : 'Route deleted', { label: 'Undo', fn: async () => { await putItem(kind, item); render(); } });
+  }
+  function drawDetail() {
+    const g = layers.history; g.clearLayers();
+    const item = currentDetail(); if (!item) return;
+    ensureElevation();
+    if (state.detail.kind === 'routes') {
+      const line = item.legs.flat();
+      drawLine(g, line); unitMarks(g, line);
+      dot(g, line.at(-1), 'end'); dot(g, line[0], 'start');
+      fitTo(line);
+    } else {
+      segments(item.points).forEach(seg => drawLine(g, seg));
+      dot(g, item.points.at(-1), 'end'); dot(g, item.points[0], 'start');
+      fitTo(item.points);
+    }
+  }
+  function splits(run) {
+    const step = unit().m, out = [];
+    let acc = 0, next = step, lastT = 0;
+    for (const seg of segments(run.points)) {
+      for (let i = 1; i < seg.length; i++) {
+        const d = dist(seg[i - 1], seg[i]);
+        while (d > 0 && acc + d >= next) {
+          const t = seg[i - 1][4] + (seg[i][4] - seg[i - 1][4]) * ((next - acc) / d);
+          out.push((t - lastT) / 1000); lastT = t; next += step;
+        }
+        acc += d;
+      }
+    }
+    return out;
+  }
+  function exportGpx() {
+    const item = currentDetail(), isRun = state.detail.kind === 'runs';
+    const name = isRun ? `Run ${fmtDay(item.started)}` : item.name;
+    const segs = isRun ? segments(item.points) : [item.legs.flat()];
+    const body = segs.map(seg => '<trkseg>' + seg.map(p =>
+      `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${isRun ? `<time>${new Date(p[2]).toISOString()}</time>` : ''}</trkpt>`).join('') + '</trkseg>').join('');
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Waymark" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><type>running</type>${body}</trk></gpx>`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([xml], { type: 'application/gpx+xml' }));
+    a.download = `${name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'waymark'}.gpx`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  /* ---------- Views ---------- */
+  const GLYPH = {
+    route: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"/>',
+    watch: '<circle cx="12" cy="13" r="7"/><path d="M12 13V9M10 3h4"/>',
+    pin: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.800-7 11-7 11z"/><path d="m4 4 16 16"/>',
+    right: '<path d="m9 6 6 6-6 6"/>',
+    left: '<path d="m15 6-6 6 6 6"/>',
+  };
+  const svg = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${GLYPH[name]}</svg>`;
+  const stateView = ({ glyph, title, body, action }) => `
+    <div class="state">${svg(glyph)}<h2>${title}</h2><p>${body}</p>
+    ${action ? `<button class="btn btn-auto" data-act="${action.act}">${action.label}</button>` : ''}</div>`;
+  const hero = (m, id = '') => `<p class="hero"><span ${id && `id="${id}"`}>${fmtDist(m)}</span> <span class="unit">${unit().label}</span></p>`;
+
+  function viewPlan() {
+    if (!plan.wps.length) return stateView({
+      glyph: 'route', title: 'Plan a route',
+      body: 'Tap the map to add points; the route follows paths between them. Drag a point to move it.',
+      action: state.me ? null : { act: 'locate', label: 'Go to my location' },
+    }) + `
+      <div class="row loop-row">
+        <label for="loopDist">Loop of</label>
+        <span class="loop-field"><input class="num-input" id="loopDist" type="number" inputmode="decimal" min="0.5" max="60" step="0.5" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
+        <button class="btn btn-auto btn-small" data-act="suggestLoop" ${loopBusy ? 'disabled' : ''}>${loopBusy ? 'Finding…' : 'Suggest'}</button>
+      </div>`;
+    const d = lineLength(planLine()), ready = plan.legs.length > 0;
+    return `
+      <div class="head">
+        <div>${hero(d)}<p class="muted">${ready ? estimate(d) : 'Tap the map to add the next point.'}</p>${ready ? `<p class="muted" id="planElev">${planElevText()}</p>` : ''}</div>
+        <button class="link" data-act="clear">Clear</button>
+      </div>
+      <label class="row"><span>Follow paths</span><input class="switch" type="checkbox" role="switch" data-change="snap" ${plan.snap ? 'checked' : ''}></label>
+      <div class="actions">
+        <button class="btn" data-act="runPlan" ${ready ? '' : 'disabled'}>Run this route</button>
+        <button class="btn btn-primary" data-act="save" ${ready ? '' : 'disabled'}>Save route</button>
+      </div>`;
+  }
+
+  function viewRun() {
+    const r = state.run;
+    if (!r && state.geo === 'denied') return stateView({
+      glyph: 'pin', title: 'Location is off',
+      body: 'Allow location for this site in your browser settings, then try again.',
+      action: { act: 'retryGeo', label: 'Try again' },
+    });
+    if (!r && state.geo === 'unsupported') return stateView({
+      glyph: 'pin', title: 'This browser can’t share location', body: 'You can still plan routes and export them.',
+    });
+    const sec = r ? elapsedMs(r) / 1000 : 0;
+    const following = state.follow ? `
+      <div class="following"><p class="muted">Following ${esc(state.follow.name)}, ${distText(state.follow.distance)}</p>
+      ${r ? '' : '<button class="link" data-act="unfollow">Remove</button>'}</div>` : '';
+    const best = !r && bestOf(effortsOf(state.follow?.id));
+    const ghostLine = r?.ghostId ? `<p class="foot center" id="ghostLine">${ghostText(r, sec * 1000)}</p>`
+      : best ? `<p class="foot center">You’ll race your best here, ${fmtDur(best.duration)}.</p>` : '';
+    const buttons = !r ? '<button class="btn btn-primary" data-act="start">Start run</button>'
+      : r.paused ? '<button class="btn" data-act="finish">Finish</button><button class="btn btn-primary" data-act="resume">Resume</button>'
+      : '<button class="btn" data-act="lock">Lock screen</button><button class="btn btn-primary" data-act="pause">Pause</button>';
+    return `
+      <div class="stats">
+        ${hero(r ? r.distance : 0, 'rDist')}
+        <dl class="pair">
+          <div><dd id="rTime">${fmtDur(sec)}</dd><dt>${r?.paused ? 'Paused' : 'Time'}</dt></div>
+          <div><dd id="rPace">${r && r.distance > 20 ? fmtPace(sec / r.distance) : '—'}</dd><dt>Average pace</dt></div>
+          ${r?.tokens ? `<div><dd id="rTok">${tokenCount(r)}</dd><dt>Tokens</dt></div>` : ''}
+        </dl>
+      </div>
+      ${following}
+      ${state.follow && !r ? `<label class="row"><span>Checkpoint tokens</span><input class="switch" type="checkbox" role="switch" data-change="tokens" ${state.tokensOn ? 'checked' : ''}></label>` : ''}
+      ${ghostLine}
+      <div class="actions">${buttons}</div>
+      <p class="foot center" id="gpsLine">${gpsText()}</p>
+      ${r ? '' : '<p class="foot center">Keep this screen open while you run. Browsers stop GPS when the phone locks.</p>'}`;
+  }
+
+  function viewHistory() {
+    if (state.replay) return viewReplay();
+    if (state.detail && currentDetail()) return viewDetail();
+    state.detail = null;
+    const runs = state.seg === 'runs', items = data[state.seg];
+    const rows = items.map(x => runs ? `
+      <li><button class="item" data-open="${x.id}">
+        <span class="lead"><span class="name">${fmtDay(x.started)}</span><br><span class="foot">${fmtTime(x.started)} · ${fmtDur(x.duration)} · ${fmtPace(x.duration / x.distance)}</span></span>
+        <span class="value">${distText(x.distance)}</span>${svg('right')}</button></li>` : `
+      <li><button class="item" data-open="${x.id}">
+        <span class="lead"><span class="name">${esc(x.name)}</span><br><span class="foot">Saved ${fmtDay(x.created)}</span></span>
+        <span class="value">${distText(x.distance)}</span>${svg('right')}</button></li>`).join('');
+    const empty = runs
+      ? stateView({ glyph: 'watch', title: 'No runs yet', body: 'Runs you track are listed here.', action: { act: 'goRun', label: 'Start a run' } })
+      : stateView({ glyph: 'route', title: 'No routes yet', body: 'Routes you save are listed here.', action: { act: 'goPlan', label: 'Plan a route' } });
+    return `
+      <div class="seg" role="group" aria-label="Show">
+        <button data-seg="runs" aria-pressed="${runs}">Runs</button>
+        <button data-seg="routes" aria-pressed="${!runs}">Routes</button>
+      </div>
+      ${items.length ? `<ul class="list">${rows}</ul>` : empty}
+      <div class="actions"><button class="btn" data-act="importGpx">Import GPX</button></div>
+      <div class="settings">
+        <div class="row"><span>Tokens collected</span><span class="value">${data.runs.reduce((sum, x) => sum + (x.tokens?.got || 0), 0)}</span></div>
+        <div class="row"><span>Distance units</span>
+          <div class="seg seg-small" role="group" aria-label="Distance units">
+            <button data-units="km" aria-pressed="${state.units === 'km'}">km</button>
+            <button data-units="mi" aria-pressed="${state.units === 'mi'}">mi</button>
+          </div></div>
+        <div class="row"><span>Appearance</span>
+          <div class="seg seg-small" role="group" aria-label="Appearance">
+            ${['auto', 'light', 'dark'].map(t => `<button data-theme-set="${t}" aria-pressed="${state.theme === t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}
+          </div></div>
+      </div>`;
+  }
+
+  function viewDetail() {
+    const item = currentDetail(), back = `<button class="back" data-act="back">${svg('left')}History</button>`;
+    if (state.detail.kind === 'routes') {
+      const runs = effortsOf(item.id), best = bestOf(runs);
+      const efforts = runs.length ? `
+        <div>
+          <div class="head head-mid"><h3 class="title">Efforts</h3><button class="btn btn-auto btn-small" data-act="replayRoute">Replay</button></div>
+          <ul class="list">${runs.map(x => `
+            <li><button class="item" data-open-run="${x.id}">
+              <span class="lead"><span class="name">${fmtDay(x.started)}</span><br><span class="foot">${x === best && runs.length > 1 ? 'Best · ' : ''}${restText(effort(x))}</span></span>
+              <span class="value">${fmtDur(x.duration)}</span>${svg('right')}</button></li>`).join('')}</ul>
+        </div>` : '';
+      return `
+      ${back}
+      <input class="name-input" value="${esc(item.name)}" data-change="rename" aria-label="Route name" maxlength="60" enterkeyhint="done">
+      <div>${hero(item.distance)}<p class="muted">${estimate(item.distance)}</p></div>
+      <div>${elevBlock(item)}</div>
+      <div class="actions"><button class="btn btn-primary" data-act="runRoute">Run this route</button></div>
+      <div class="actions">
+        <button class="btn" data-act="editRoute">Edit</button>
+        <button class="btn" data-act="gpx">Export GPX</button>
+      </div>
+      ${efforts}
+      <p class="center"><button class="link" data-act="delete">Delete route</button></p>`;
+    }
+    const sp = splits(item), linked = data.routes.some(x => x.id === item.routeId);
+    return `
+      ${back}
+      <div><h2 class="title">${fmtDay(item.started)}, ${fmtTime(item.started)}</h2>
+      ${item.routeName ? `<p class="muted">Followed ${esc(item.routeName)}</p>` : item.imported ? `<p class="muted">${esc(item.imported)}</p>` : ''}</div>
+      ${hero(item.distance)}
+      <div>
+        <div class="row"><span class="muted">Time</span><span class="value">${fmtDur(item.duration)}</span></div>
+        <div class="row"><span class="muted">Average pace</span><span class="value">${fmtPace(item.duration / item.distance)}</span></div>
+        <div class="row"><span class="muted">Rests</span><span class="value">${effort(item).rests.length ? `${fmtDur(effort(item).rested / 1000)} in ${effort(item).rests.length}` : 'None'}</span></div>
+        ${item.tokens ? `<div class="row"><span class="muted">Tokens</span><span class="value">${item.tokens.got === item.tokens.of ? `All ${item.tokens.of}` : `${item.tokens.got} of ${item.tokens.of}`}</span></div>` : ''}
+        ${elevBlock(item)}
+      </div>
+      ${sp.length ? `<div class="splits"><h3 class="title">Splits</h3>${sp.map((s, i) =>
+        `<div class="row"><span class="muted">${i + 1}${NBSP}${unit().label}</span><span class="value">${fmtDur(s)}</span></div>`).join('')}</div>` : ''}
+      <div class="actions">
+        ${linked ? '' : '<button class="btn btn-primary" data-act="runToRoute">Save as route</button>'}
+        <button class="btn" data-act="replayRun">Replay</button>
+        <button class="btn" data-act="gpx">Export GPX</button>
+      </div>
+      <p class="center"><button class="link" data-act="delete">Delete run</button></p>`;
+  }
+
+  function render() {
+    document.body.dataset.tab = state.tab;
+    $('#view').innerHTML = { plan: viewPlan, run: viewRun, history: viewHistory }[state.tab]();
+    document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', t.dataset.tab === state.tab));
+    const chips = $('#chips');
+    chips.hidden = state.tab !== 'plan' || !plan.wps.length;
+    $('[data-act="undo"]', chips).disabled = !plan.undo.length;
+    $('[data-act="outback"]', chips).disabled = !plan.legs.length;
+    $('[data-act="loop"]', chips).disabled = plan.wps.length < 2 || planClosed();
+    const another = $('[data-act="anotherLoop"]', chips);
+    another.hidden = !plan.loop; another.disabled = loopBusy; another.textContent = loopBusy ? 'Finding…' : 'Another loop';
+  }
+  /** Switch what the map shows to match the tab, then render the sheet. */
+  function showTab() {
+    for (const [name, layer] of Object.entries(layers)) name === state.tab ? layer.addTo(map) : layer.remove();
+    if (state.tab === 'plan') drawPlan();
+    if (state.tab === 'run') { drawRun(); startGeo(); if (state.follow && !state.run) fitTo(state.follow.line); }
+    if (state.tab === 'history') { if (state.replay) drawReplay(); else drawDetail(); }
+    render();
+  }
+  function go(tab) { stopReplay(); state.tab = tab; if (tab !== 'history') state.detail = null; showTab(); }
+
+  /* ---------- Toast ---------- */
+  let toastTimer;
+  function toast(text, action) {
+    const el = $('#toast');
+    el.innerHTML = `<span>${esc(text)}</span>${action ? `<button>${esc(action.label)}</button>` : ''}`;
+    el.hidden = false;
+    if (action) $('button', el).onclick = () => { el.hidden = true; action.fn(); };
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, action ? 10000 : 4000);
+  }
+
+  /* ---------- Events ---------- */
+  const actions = {
+    locate,
+    undo: undoPlan, outback: outAndBack, clear: clearPlan, save: saveRoute,
+    loop: () => queuePoint(plan.wps[0]),
+    runPlan() { state.follow = { name: 'your planned route', line: planLine(), distance: lineLength(planLine()) }; go('run'); },
+    start: startRun, lock: lockScreen, pause: pauseRun, resume: resumeRun, finish: finishRun,
+    unfollow() { state.follow = null; drawRun(); render(); },
+    suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
+    importGpx: () => gpxPicker.click(),
+    retryGeo() { state.geo = 'idle'; startGeo(); render(); },
+    goRun: () => go('run'), goPlan: () => go('plan'),
+    back() { state.detail = null; showTab(); },
+    replayRun() { const run = currentDetail(); startReplay(run, bestOf(effortsOf(run.routeId).filter(x => x.id !== run.id))); },
+    replayRoute() { const runs = effortsOf(currentDetail().id); startReplay(runs[0], bestOf(runs.slice(1))); },
+    endReplay() { stopReplay(); showTab(); },
+    togglePlay() {
+      const r = state.replay;
+      if (r.t >= r.total) r.t = 0;
+      r.playing = !r.playing; r.last = 0;
+      cancelAnimationFrame(r.raf);
+      if (r.playing) r.raf = requestAnimationFrame(replayTick); else paintReplay();
+    },
+    gpx: exportGpx, delete: deleteDetail,
+    runRoute() { const r = currentDetail(); state.follow = { id: r.id, name: r.name, line: r.legs.flat(), distance: r.distance }; go('run'); },
+    editRoute() {
+      const r = currentDetail();
+      plan.wps = r.wps.slice(); plan.legs = r.legs.slice(); plan.editId = r.id; plan.undo = [];
+      clearTimeout(planElevTimer); planElevToken++; plan.elev = r.elev || null;
+      store.set('plan', { wps: plan.wps, legs: plan.legs, snap: plan.snap, editId: plan.editId });
+      go('plan'); fitTo(planLine());
+    },
+    /** Turn a run you just recorded into a route you can name, follow and export. */
+    async runToRoute() {
+      const run = currentDetail(), line = run.points.map(p => [p[0], p[1]]);
+      const route = { id: uid(), created: Date.now(), name: `${fmtDay(run.started)} run`, wps: [line[0], line.at(-1)], legs: [line], distance: run.distance, elev: run.elev || null };
+      await putItem('routes', route);
+      await putItem('runs', { ...run, routeId: route.id, routeName: route.name }); // this run is the route's first effort
+      state.seg = 'routes'; state.detail = { kind: 'routes', id: route.id };
+      showTab(); toast('Route saved');
+    },
+  };
+  document.addEventListener('click', e => {
+    const el = e.target.closest('button'); if (!el || el.disabled) return;
+    if (el.dataset.act) return actions[el.dataset.act]?.();
+    if (el.classList.contains('tab')) return go(el.dataset.tab);
+    if (el.dataset.seg) { state.seg = el.dataset.seg; return render(); }
+    if (el.dataset.units) { state.units = el.dataset.units; store.set('units', state.units); return render(); }
+    if (el.dataset.themeSet) { state.theme = el.dataset.themeSet; store.set('theme', state.theme); applyTheme(); return showTab(); }
+    if (el.dataset.openRun) { state.seg = 'runs'; state.detail = { kind: 'runs', id: el.dataset.openRun }; return showTab(); }
+    if (el.dataset.open) { state.detail = { kind: state.seg, id: el.dataset.open }; return showTab(); }
+  });
+  document.addEventListener('change', async e => {
+    const what = e.target.dataset.change;
+    if (what === 'tokens') { state.tokensOn = e.target.checked; store.set('tokens', state.tokensOn); drawRun(); }
+    if (what === 'snap') { plan.snap = e.target.checked; store.set('plan', { wps: plan.wps, legs: plan.legs, snap: plan.snap, editId: plan.editId }); }
+    if (what === 'rename') {
+      const item = currentDetail(), name = e.target.value.trim();
+      if (name) await putItem('routes', { ...item, name }); else e.target.value = item.name;
+    }
+  });
+  document.addEventListener('input', e => {
+    if (e.target.id !== 'rpSeek' || !state.replay) return;
+    state.replay.t = e.target.value / 1000 * state.replay.total; state.replay.last = 0;
+    paintReplay();
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.name-input')) e.target.blur(); });
+  window.addEventListener('beforeunload', () => saveRunDraft(true));
+
+  /* ---------- Start ---------- */
+  (async () => {
+    try {
+      [data.routes, data.runs] = await Promise.all([db.all('routes'), db.all('runs')]);
+      data.routes.sort(byNewest.routes); data.runs.sort(byNewest.runs);
+    } catch { toast('Couldn’t open saved runs and routes. This browser may be blocking storage.'); }
+    showTab();
+    if (plan.wps.length) fitTo(planLine().length ? planLine() : plan.wps);
+    schedulePlanElev();
+    restoreRun();
+    // Show where you are straight away if this site already has permission; otherwise wait to be asked.
+    try { if ((await navigator.permissions.query({ name: 'geolocation' })).state === 'granted') startGeo(); } catch { /* not supported */ }
+  })();
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();

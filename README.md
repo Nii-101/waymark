@@ -1,0 +1,36 @@
+# Waymark
+
+Plan running routes on a map and track runs with your phone's GPS. A static, installable web app (PWA): no build step, no account, no server. Routes and runs are stored in the browser you use it in.
+
+## Run it
+
+```bash
+python3 -m http.server 5173
+```
+
+Then open http://localhost:5173.
+
+## Put it on your phone
+
+GPS and installing both need HTTPS, so host the folder on any static host (GitHub Pages, Netlify, Cloudflare Pages), open the address on your phone and choose **Add to Home Screen**.
+
+## Features
+
+- **Plan:** tap to add points along real paths, drag points to move them, or ask for a loop of a given distance.
+- **Run:** distance, time, pace; pocket mode (black, touch-proof screen); a ghost of your best effort on a saved route; checkpoint tokens to collect every 400 m.
+- **History:** elevation, splits and rests for each run; replay two efforts on the same route side by side; GPX import and export.
+
+## What talks to the internet
+
+- Map images: OpenStreetMap tile servers.
+- "Follow paths": each new point sends that leg's start and end coordinates to `routing.openstreetmap.de` (FOSSGIS). Turn the switch off to draw straight lines and skip that lookup.
+- Elevation: when you plan, save or open a route or run, points sampled along its line are sent to `api.open-meteo.com` to get ground height. The result is stored with the record, so it is asked once. If that can't be reached, a run falls back to the phone's own GPS altitude.
+- Leaflet (unpkg) and the Barlow typeface (Google Fonts), cached after first load.
+
+Apart from the elevation lookup above, recorded runs stay on the device unless you export a GPX file.
+
+## Files
+
+- `index.html`, `styles.css`, `app.js`: the app.
+- `sw.js`: offline cache (app shell, plus map tiles you've already viewed).
+- `manifest.webmanifest`, `icons/`: install metadata.
