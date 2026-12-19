@@ -1309,7 +1309,7 @@
     return { name, segs, ride: /cycl|bik|ride/.test(type) };
   }
   /** A file with timestamps becomes a run; one without becomes a route. */
-  async function importGpx(file) {
+  async function importGpx(file, quiet) {
     try {
       if (file.size > 30e6) throw new Error('Too large');
       const { name, segs, ride } = parseGpx(await file.text()), all = segs.flat();
@@ -1327,18 +1327,27 @@
         const run = { id: uid(), sport: ride || distance / secs > 5 ? 'ride' : 'run', started: t0, duration: secs, distance, points, routeName: null, routeId: null, imported: title };
         await putItem('runs', run);
         stopReplay(); state.tab = 'history'; state.seg = 'runs'; state.detail = { kind: 'runs', id: run.id };
-        showTab(); toast(`${SPORTS[run.sport].Noun} imported`);
+        if (!quiet) { showTab(); toast(`${SPORTS[run.sport].Noun} imported`); }
       } else {
         const line = all.map(p => [p.lat, p.lng]);
         const route = { id: uid(), sport: ride ? 'ride' : 'run', created: Date.now(), name: title || 'Imported route', wps: [line[0], line.at(-1)], legs: [line], distance: lineLength(line), elev: null };
         await putItem('routes', route);
         stopReplay(); state.tab = 'history'; state.seg = 'routes'; state.detail = { kind: 'routes', id: route.id };
-        showTab(); toast('Route imported');
+        if (!quiet) { showTab(); toast('Route imported'); }
       }
-    } catch { toast('Couldn’t read that file. Choose a GPX file with a track or route in it.'); }
+    } catch { toast(`Couldn’t read ${file.name ? `“${file.name.slice(0, 30)}”` : 'that file'}. Choose a GPX file with a track or route in it.`); }
   }
-  const gpxPicker = Object.assign(document.createElement('input'), { type: 'file', id: 'gpxFile', accept: '.gpx,application/gpx+xml,application/xml,text/xml', hidden: true });
-  gpxPicker.addEventListener('change', () => { if (gpxPicker.files[0]) importGpx(gpxPicker.files[0]); gpxPicker.value = ''; });
+  // The file picker. Two things matter on iPhone, above all in the home-screen app:
+  //  - no "accept" filter: iOS has no file type for .gpx, so a filter leaves every GPX file greyed out;
+  //  - the input must be in the page and not display:none, and is opened by a <label>, which iOS always honours.
+  const gpxPicker = Object.assign(document.createElement('input'), { type: 'file', id: 'gpxFile', className: 'file-input', multiple: true });
+  gpxPicker.setAttribute('aria-hidden', 'true'); gpxPicker.tabIndex = -1;
+  gpxPicker.addEventListener('change', async () => {
+    const files = [...gpxPicker.files];
+    gpxPicker.value = '';
+    for (const file of files) await importGpx(file, files.length > 1);
+    if (files.length > 1) { state.detail = null; showTab(); toast(`${files.length} files imported`); }
+  });
   document.body.append(gpxPicker);
 
   /* ---------- Efforts, rests and ghosts ---------- */
@@ -1647,7 +1656,7 @@
           <button data-seg="runs" aria-pressed="${runs}">Activities</button>
           <button data-seg="routes" aria-pressed="${!runs}">Routes</button>
         </div>
-        <button class="btn btn-auto" data-act="importGpx" aria-label="Import a GPX file">Import</button>
+        <label class="btn btn-auto" for="gpxFile" role="button" tabindex="0" aria-label="Import GPX files">Import</label>
       </div>
       <div class="hist-list">${items.length ? `<ul class="list">${rows}</ul>` : empty}</div>`;
   }
@@ -1891,7 +1900,6 @@
       render(); // the activity underneath picks up the log that was just filled in
     },
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
-    importGpx: () => gpxPicker.click(),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
     goRun: () => go('run'), goPlan: () => go('plan'),
     back() { state.detail = null; showTab(); },
@@ -1969,8 +1977,53 @@
     state.replay.t = e.target.value / 1000 * state.replay.total; state.replay.last = 0;
     paintReplay();
   });
-  document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.name-input')) e.target.blur(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.matches('.name-input')) e.target.blur();
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('label[for="gpxFile"]')) { e.preventDefault(); gpxPicker.click(); } // the Import label, from a keyboard
+  });
   window.addEventListener('beforeunload', () => saveRunDraft(true));
+
+  /* ---------- Launch screen ----------
+     Opened from the home screen, the app shows a dark screen with the mark drawing itself. Two layers:
+     the phone's own splash (shown before any code runs) and #launch in the page, which matches it and
+     then lifts away once the app is ready. */
+  function endLaunch() {
+    const el = $('#launch'); if (!el) return;
+    const wait = Math.max(0, 1250 - performance.now()); // long enough to see the mark finish drawing
+    setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 520); }, wait);
+  }
+  /** The same picture as #launch, as a still image for the phone's own splash. */
+  function drawSplash(w, h) {
+    const cv = Object.assign(document.createElement('canvas'), { width: w, height: h }), c = cv.getContext('2d');
+    const u = Math.min(w, h) / 390, cx = w / 2, cy = h * 0.46;                    // u: one CSS pixel on a 390-wide phone
+    c.fillStyle = '#0D0D0F'; c.fillRect(0, 0, w, h);
+    for (let r = 22; r < Math.hypot(w, h) / u; r += 22) {                          // faint contour rings
+      c.beginPath(); c.arc(cx, cy, r * u, 0, Math.PI * 2);
+      c.strokeStyle = `rgba(255, 138, 92, ${Math.max(0, 0.11 - r / 5200).toFixed(3)})`; c.lineWidth = u; c.stroke();
+    }
+    const k = 1.25 * u, at = (x, y) => [cx + (x - 60) * k, cy - 12 * u + (y - 60) * k];   // the mark, drawn in a 120-unit box
+    const grad = c.createLinearGradient(...at(36, 86), ...at(84, 34)); grad.addColorStop(0, '#F5B301'); grad.addColorStop(1, '#FF5A2E');
+    c.lineCap = c.lineJoin = 'round'; c.lineWidth = 9 * k; c.strokeStyle = grad;
+    c.beginPath(); c.moveTo(...at(36, 86)); c.lineTo(...at(67, 86));
+    c.arc(...at(67, 73), 13 * k, Math.PI / 2, -Math.PI / 2, true); c.lineTo(...at(53, 60));
+    c.arc(...at(53, 47), 13 * k, Math.PI / 2, -Math.PI / 2, false); c.lineTo(...at(84, 34)); c.stroke();
+    for (const [x, y] of [[36, 86], [84, 34]]) { c.beginPath(); c.arc(...at(x, y), 7.5 * k, 0, Math.PI * 2); c.fillStyle = '#fff'; c.fill(); }
+    c.fillStyle = '#fff'; c.textAlign = 'center'; c.font = `600 ${18 * u}px "Barlow", system-ui, sans-serif`; c.letterSpacing = `${6 * u}px`;
+    c.fillText('WAYMARK', cx + 3 * u, cy + 86 * u); // placed to line up with #launch, so the hand-over doesn't jump
+    return cv.toDataURL('image/png');
+  }
+  /** iPhones only show a splash for an image that matches the screen exactly, so make one for this phone. */
+  async function iosSplash() {
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (!ios && !/[?&]launch\b/.test(location.search)) return; // ?launch previews it on any device
+    try { await document.fonts.load('600 18px Barlow'); } catch { /* falls back to the system font */ }
+    const dpr = devicePixelRatio || 1, w = Math.round(screen.width * dpr), h = Math.round(screen.height * dpr);
+    for (const [cw, ch, way] of [[Math.min(w, h), Math.max(w, h), 'portrait'], [Math.max(w, h), Math.min(w, h), 'landscape']]) {
+      const link = Object.assign(document.createElement('link'), { rel: 'apple-touch-startup-image', media: `(orientation: ${way})`, href: drawSplash(cw, ch) });
+      document.head.append(link);
+    }
+  }
+  iosSplash();
 
   /* ---------- Start ---------- */
   (async () => {
@@ -1982,6 +2035,7 @@
     if (plan.wps.length) fitTo(planLine().length ? planLine() : plan.wps);
     schedulePlanElev();
     restoreRun();
+    endLaunch();
     // Show where you are straight away if this site already has permission; otherwise wait to be asked.
     try { if ((await navigator.permissions.query({ name: 'geolocation' })).state === 'granted') startGeo(); } catch { /* not supported */ }
   })();

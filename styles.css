@@ -973,3 +973,7 @@ body.running .tab-pill { display: none; }
 @media (max-width: 899px) { body.running .sheet { height: min(54dvh, 372px); } }
 body.running .view > * + * { margin-top: 10px; }
 body.running .view { padding-bottom: 12px; }
+
+/* The GPX file input: in the page and focusable by the system, but out of sight (not display:none, which iOS can refuse to open) */
+.file-input { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+label.btn { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; -webkit-user-select: none; user-select: none; }

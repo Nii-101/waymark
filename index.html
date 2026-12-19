@@ -18,8 +18,37 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:ital,wght@1,600;1,700&display=swap">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <style>
+    /* Launch screen. Inline, so it is on screen before the stylesheet or any script has loaded. */
+    #launch { position: fixed; inset: 0; z-index: 9000; display: grid; place-items: center; background: #0D0D0F;
+      background-image: repeating-radial-gradient(circle at 50% 46%, transparent 0 21px, rgba(255, 138, 92, .07) 21px 22px);
+      transition: opacity .45s ease-out, transform .5s cubic-bezier(.22, 1, .36, 1); }
+    #launch.out { opacity: 0; transform: scale(1.06); pointer-events: none; }
+    #launch div { position: absolute; left: 0; right: 0; top: 46%; translate: 0 -50%; display: grid; justify-items: center; }
+    #launch svg { width: 150px; height: 150px; overflow: visible; }
+    #launch path { fill: none; stroke: url(#launchGrad); stroke-width: 9; stroke-linecap: round; stroke-linejoin: round;
+      stroke-dasharray: 1; stroke-dashoffset: 1; animation: launch-draw .9s .12s cubic-bezier(.4, 0, .2, 1) forwards; }
+    #launch circle { fill: #fff; opacity: 0; animation: launch-pop .3s cubic-bezier(.3, 1.45, .5, 1) forwards; transform-box: fill-box; transform-origin: center; }
+    #launch circle + circle { animation-delay: .95s; }
+    #launch p { margin: 6px 0 0 6px; color: #fff; font: 600 18px/1 "Barlow", system-ui, sans-serif; letter-spacing: 6px; opacity: 0; animation: launch-pop .5s .55s ease-out forwards; }
+    @keyframes launch-draw { to { stroke-dashoffset: 0; } }
+    @keyframes launch-pop { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: none; } }
+    @media (prefers-reduced-motion: reduce) { #launch path { animation: none; stroke-dashoffset: 0; } #launch circle, #launch p { animation: none; opacity: 1; } }
+  </style>
 </head>
 <body data-tab="plan">
+  <div id="launch" aria-hidden="true">
+    <div>
+      <svg viewBox="0 0 120 120">
+        <defs><linearGradient id="launchGrad" gradientUnits="userSpaceOnUse" x1="36" y1="86" x2="84" y2="34"><stop offset="0" stop-color="#F5B301"/><stop offset="1" stop-color="#FF5A2E"/></linearGradient></defs>
+        <path pathLength="1" d="M36 86h31a13 13 0 0 0 0-26H53a13 13 0 0 1 0-26h31"/>
+        <circle cx="36" cy="86" r="7.500"/><circle cx="84" cy="34" r="7.500"/>
+      </svg>
+      <p>WAYMARK</p>
+    </div>
+  </div>
+  <script>/* the launch screen is for the app opened from the home screen; in a browser tab it would only be a delay */
+    if (!(matchMedia('(display-mode: standalone)').matches || navigator.standalone || /[?&]launch\b/.test(location.search))) document.getElementById('launch').remove();</script>
   <div class="mapwrap map-loading">
     <div id="map" aria-label="Map"></div>
     <button class="fab" id="locate" data-act="locate" aria-label="Go to my location">
