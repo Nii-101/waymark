@@ -38,3 +38,7 @@ Apart from the elevation lookup above, recorded runs stay on the device unless y
 - `mapstyle.js`: the map's look, light and dark.
 - `sw.js`: offline cache (app shell, plus map tiles you've already viewed).
 - `manifest.webmanifest`, `icons/`: install metadata.
+
+## Licence
+
+MIT. Fork it, change it, ship your own. See [LICENSE](LICENSE). Map data © OpenStreetMap contributors (ODbL).
