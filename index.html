@@ -15,9 +15,6 @@
   <meta name="apple-mobile-web-app-title" content="Waymark">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:ital,wght@1,600;1,700&display=swap">
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" crossorigin>
-  <link rel="stylesheet" href="styles.css">
   <style>
     /* Launch screen. Inline, so it is on screen before the stylesheet or any script has loaded. */
     #launch { position: fixed; inset: 0; z-index: 9000; display: grid; place-items: center; background: #0D0D0F;
@@ -48,7 +45,12 @@
     </div>
   </div>
   <script>/* the launch screen is for the app opened from the home screen; in a browser tab it would only be a delay */
-    if (!(matchMedia('(display-mode: standalone)').matches || navigator.standalone || /[?&]launch\b/.test(location.search))) document.getElementById('launch').remove();</script>
+    if (!(matchMedia('(display-mode: standalone)').matches || navigator.standalone || /[?&]launch\b/.test(location.search))) document.getElementById('launch').remove();
+    else requestAnimationFrame(function () { window.launchShownAt = performance.now(); });</script>
+  <!-- Stylesheets sit below the launch screen on purpose: the page can draw the launch screen while they load. -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:ital,wght@1,600;1,700&display=swap">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" crossorigin>
+  <link rel="stylesheet" href="styles.css">
   <div class="mapwrap map-loading">
     <div id="map" aria-label="Map"></div>
     <button class="fab" id="locate" data-act="locate" aria-label="Go to my location">
@@ -57,6 +59,10 @@
     <button class="fab fab-compass" id="compass" data-act="headingUp" aria-pressed="true" aria-label="Turn the map to face the way I’m going">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m12 6 3 6-3 6-3-6z"/></svg>
     </button>
+    <details class="credit" id="credit">
+      <summary>© OpenStreetMap</summary>
+      <p>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors. Tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, in the <a href="https://openmaptiles.org" target="_blank" rel="noopener">OpenMapTiles</a> format.</p>
+    </details>
     <div class="coach" id="coach" role="status" hidden><span id="coachText"></span><button data-act="endCoach" aria-label="Hide tips"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="cue" id="cue" hidden>
       <svg id="cueArrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5M5 12l7-7 7 7"/></svg>

@@ -1163,3 +1163,16 @@ body.heading-up #map { transition: none; }
 .w-card .actions .btn:not(.btn-primary) { flex: 0 0 auto; padding-inline: 22px; }
 @media (max-height: 640px) { .w-main { gap: 10px; } .w-flow span, .w-flow b { font-size: 15px; line-height: 20px; } }
 .w-card { max-height: calc(100dvh - 32px - var(--safe-b)); }
+
+/* ---------- Map credit: a quiet line of text, not a button ---------- */
+.credit { position: absolute; z-index: 900; top: var(--safe-t); left: 0; max-width: min(280px, calc(100% - 84px)); }
+.credit summary { display: inline-block; padding: 8px 12px; list-style: none; cursor: pointer; font: 500 11px/16px var(--font); letter-spacing: .1px; color: #4A4C52;
+  text-shadow: 0 0 2px #F2F0EA, 0 0 2px #F2F0EA, 0 0 4px #F2F0EA; -webkit-tap-highlight-color: transparent; }
+.credit summary::-webkit-details-marker { display: none; }
+.credit summary:focus-visible { outline: 2px solid var(--fg); outline-offset: -4px; border-radius: 10px; }
+:root[data-theme="dark"] .credit summary { color: #B4B6BC; text-shadow: 0 0 2px #15161A, 0 0 2px #15161A, 0 0 4px #15161A; }
+.credit p { margin: 0 0 0 12px; padding: 10px 12px; border-radius: 14px; background: var(--elevated); color: var(--fg); box-shadow: var(--shadow-float); font: var(--t-foot); animation: slide-down .3s var(--glide); }
+.credit a { color: inherit; text-underline-offset: 2px; }
+/* The banners that sat under the old button move up into its place */
+.cue { top: calc(30px + var(--safe-t)); }
+.coach { top: calc(30px + var(--safe-t)); }

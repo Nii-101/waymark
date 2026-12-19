@@ -310,14 +310,12 @@
     attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, fadeDuration: 150,
   });
   map.touchZoomRotate.disableRotation(); map.keyboard.disableRotation();   // the map only turns for heading-up
-  map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
   if (!phone.matches) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
   const meMarker = new maplibregl.Marker({ element: meEl, rotationAlignment: 'map' });
   const allData = () => ({ ...Object.fromEntries([...Object.values(layers), waitLayer].flatMap(g => g.entries())), me: meData() });
   restyleMap = () => map.setStyle(waymarkStyle(isDark(), allData()));
-  // The credit starts as a small (i) so it never covers the map buttons; tapping it shows the full line.
-  const tuckCredit = () => { const c = $('.maplibregl-ctrl-attrib'); if (c) { c.classList.remove('maplibregl-compact-show'); c.removeAttribute('open'); } };
-  map.once('idle', tuckCredit); setTimeout(tuckCredit, 0);
+  // The map credit is a quiet line of text in the corner (#credit); a tap anywhere else closes its details.
+  document.addEventListener('pointerdown', e => { const c = $('#credit'); if (c.open && !c.contains(e.target)) c.open = false; });
   map.on('load', () => { $('.mapwrap').classList.remove('map-loading'); for (const g of [...Object.values(layers), waitLayer]) g.push(); pushMe(); });
   map.on('moveend', () => { const c = map.getCenter(); store.set('view2', { c: [c.lat, c.lng], z: map.getZoom() }); });
   map.on('error', e => console.error('Map:', e.error?.message || e.error || e));
@@ -1810,9 +1808,10 @@
      Reload button, and none of it interrupts a run. */
   const APP_FILES = ['index.html', 'app.js', 'mapstyle.js', 'styles.css', 'sw.js'];
   const update = { mine: null, latest: null, status: 'checking', checkedAt: 0, told: false };
-  async function fingerprint() {
+  /** A short id for the app's files: the saved copy this launch is running from, or (fresh) what the server has now. */
+  async function fingerprint(fresh = true) {
     const parts = await Promise.all(APP_FILES.map(async f => {
-      const res = await fetch(f, { cache: 'no-cache' });
+      const res = await fetch(f, fresh ? { cache: 'no-cache' } : {});
       if (!res.ok) throw new Error('unreachable');
       return { text: await res.text(), when: Date.parse(res.headers.get('last-modified')) || 0 };
     }));
@@ -1834,8 +1833,10 @@
     if (manual) { update.status = 'checking'; updateChanged(); }
     const began = Date.now();
     try {
+      // The app opens from its saved copy without waiting for the network, so read that copy first: it is
+      // the version running. Asking the server afterwards also saves the newer files for the next open.
+      if (!update.mine) update.mine = await fingerprint(false);
       const seen = await fingerprint();
-      if (!update.mine) update.mine = seen;                 // first look: this is the version that is running
       update.latest = seen; update.checkedAt = Date.now();
       update.status = seen.id !== update.mine.id ? 'ready' : 'current';
     } catch { update.status = update.status === 'ready' ? 'ready' : 'offline'; }
@@ -2232,7 +2233,7 @@
      then lifts away once the app is ready. */
   function endLaunch() {
     const el = $('#launch'); if (!el) return;
-    const wait = Math.max(0, 1250 - performance.now()); // long enough to see the mark finish drawing
+    const wait = Math.max(0, 1250 - (performance.now() - (window.launchShownAt ?? performance.now()))); // timed from when it first appeared, long enough to see the mark finish drawing
     setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 520); }, wait);
   }
   /** The same picture as #launch, as a still image for the phone's own splash. */

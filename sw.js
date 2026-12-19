@@ -1,5 +1,5 @@
 /* Waymark service worker: the app works offline, and map areas you've already looked at are kept. */
-const SHELL = 'waymark-shell-v3';
+const SHELL = 'waymark-shell-v4';
 const TILES = 'waymark-tiles-v2';
 const MAX_TILES = 900; // vector tiles and map fonts, each small
 const PRECACHE = [
@@ -33,6 +33,11 @@ async function cacheFirst(req, cacheName, limit) {
   }
   return res;
 }
+async function savedFirst(req) {
+  const cache = await caches.open(SHELL);
+  const hit = await cache.match(req, { ignoreSearch: req.mode === 'navigate' }) || (req.mode === 'navigate' && await cache.match('index.html'));
+  return hit || networkFirst(req);
+}
 async function networkFirst(req, cacheName = SHELL) {
   const cache = await caches.open(cacheName);
   try {
@@ -56,6 +61,11 @@ self.addEventListener('fetch', e => {
     // the current tiles live does change, so ask for a fresh one and fall back to the saved copy offline.
     return e.respondWith(url.pathname.endsWith('.pbf') ? cacheFirst(req, TILES, MAX_TILES) : networkFirst(req, TILES));
   }
-  if (url.origin === location.origin) return e.respondWith(networkFirst(req)); // fresh when online, cached when not
+  if (url.origin === location.origin) {
+    // The app opens from its saved copy at once, never waiting on the network. Its own update check (and a
+    // reload) asks with cache "no-cache", which goes to the server and saves what comes back for next time.
+    const fresh = req.cache === 'no-cache' || req.cache === 'reload' || req.cache === 'no-store';
+    return e.respondWith(fresh ? networkFirst(req) : savedFirst(req));
+  }
   e.respondWith(cacheFirst(req, SHELL));                                       // the map engine and fonts
 });
