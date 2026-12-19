@@ -1238,3 +1238,33 @@ body.heading-up #map { transition: none; }
 .about-version span { display: block; }
 @media (max-height: 700px) { .ready { padding: 4px 0 0; gap: 0; } .ready .link { min-height: 32px; } .ready p.muted { margin-top: 0; } }
 .ready #gpsLine { margin: 4px 0 0; }
+
+/* ---------- Plan with a route: distance, three facts, one row of tools, two actions ---------- */
+.plan-head { align-items: center; }
+.plan-head .hero { margin: 0; }
+.plan-head .link { align-self: flex-start; min-height: 44px; }
+.plan-next { margin: 2px 0 10px; }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 6px 0 14px; }
+.facts-elev { display: contents; }
+.facts > div, .facts-elev > div { display: grid; gap: 0; min-width: 0; padding: 0 12px; border-left: 1px solid var(--separator); }
+.facts > div:first-child { padding-left: 0; border-left: 0; }
+.facts b { font: 600 18px/24px var(--font); white-space: nowrap; }
+.facts span { font: var(--t-foot); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; margin-top: 4px; }
+.tool-switch { display: flex; align-items: center; gap: 10px; min-height: 44px; min-width: 0; font: var(--t-body); cursor: pointer; }
+.plan-tools .btn[aria-expanded="true"] { background: var(--fg); color: var(--canvas); }
+.resize-row { display: flex; align-items: center; gap: 10px; padding: 8px; margin-bottom: 4px; border-radius: 18px; background: var(--fill-card); animation: slide-down .3s var(--glide); }
+.resize-row .stepper { flex: none; }
+.resize-row .btn { flex: 1 1 0; min-width: 0; width: auto; background: var(--canvas); }
+@media (prefers-reduced-motion: reduce) { .resize-row { animation: none; } }
+.facts > .facts-elev { display: contents; }
+.facts-elev > div:first-child { border-left: 1px solid var(--separator); padding-left: 12px; }
+
+/* Resize takes the tools row's place while it is open, so the panel never grows */
+.facts { margin: 4px 0 12px; }
+.plan-tools { min-height: 52px; margin-top: 6px; }
+.resize-row { min-height: 52px; margin: 6px 0 0; padding: 4px; gap: 6px; }
+.resize-close { flex: none; display: grid; place-items: center; width: 40px; height: 44px; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.sheet .resize-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+@media (max-width: 350px) { .resize-row .stepper button { width: 32px; } .resize-row .btn { padding-inline: 6px; } .resize-close { width: 32px; } }
+@media (max-height: 700px) { .plan-head .hero { font-size: 44px; line-height: 44px; } .facts { margin: 2px 0 8px; } .facts b { font-size: 17px; line-height: 22px; } .plan-tools, .resize-row { margin-top: 2px; } }

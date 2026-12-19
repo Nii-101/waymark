@@ -231,7 +231,12 @@
     }, 900);
   }
   let planElevWaiting = false;
-  const planElevText = () => plan.elev ? `Climbs ${fmtElev(plan.elev.gain)}, drops ${fmtElev(plan.elev.loss)}` : planElevWaiting ? skel('176px', 16) : NBSP;
+  /** The climb and descent cells of the plan's facts row (filled in when the heights arrive). */
+  const planElevText = () => {
+    const cell = (v, label) => `<div><b>${v}</b><span>${label}</span></div>`;
+    const v = k => plan.elev ? fmtElev(plan.elev[k]) : planElevWaiting ? skel('44px', 18) : '—';
+    return cell(v('gain'), 'Climb') + cell(v('loss'), 'Descent');
+  };
   function profileSvg(e) {
     const h = e.profile, lo = Math.min(...h), range = Math.max(...h) - lo;
     const span = Math.max(20, range), pad = (span - range) / 2; // a flat route should look flat, and sit mid-chart
@@ -1690,6 +1695,12 @@
     state.loopDist = Math.min(60, Math.max(0.5, Math.round((now + dir * step) * 2) / 2)); store.set('loopDist', state.loopDist);
     const field = $('#loopDist'); if (field) field.value = state.loopDist;
   }
+  function stepFit(dir) {
+    const field = $('#fitDist'), typed = parseFloat(String(field?.value).replace(',', '.')), now = typed > 0 ? typed : loopTarget();
+    const step = (dir < 0 ? now <= 2 : now < 2) ? 0.5 : 1;
+    state.fitDist = Math.min(100, Math.max(0.5, Math.round((now + dir * step) * 2) / 2));
+    if (field) field.value = state.fitDist;
+  }
   function viewPlan() {
     if (state.planHelp) return `
       <div class="head head-mid"><h2 class="title">Planning a route</h2><button class="link" data-act="planHelp">Done</button></div>
@@ -1717,19 +1728,30 @@
         <button class="btn btn-primary" data-act="suggestLoop" ${loopBusy ? 'disabled data-busy' : ''}>${loopBusy ? 'Finding…' : 'Find a loop'}</button>
         </div>
       </div>`;
-    const d = lineLength(planLine()), ready = plan.legs.length > 0;
+    const d = lineLength(planLine()), ready = plan.legs.length > 0, { pace } = usualPace(state.sport);
+    // What the route is (distance, then three facts), then what to do with it. The editing tools take one row.
     return `
-      <div class="head">
-        <div>${hero(d)}<p class="muted">${ready ? estimate(d) : 'Tap the next point.'}</p>${ready ? `<p class="muted" id="planElev">${planElevText()}</p>` : ''}</div>
+      <div class="head plan-head">
+        ${hero(d)}
         <button class="link" data-act="clear">Clear</button>
       </div>
+      ${ready ? `<div class="facts">
+        <div><b>${durWords(d * pace)}</b><span>at ${fmtRate(pace, state.sport)}</span></div>
+        <div class="facts-elev" id="planElev">${planElevText()}</div>
+      </div>` : '<p class="muted plan-next">Tap the next point.</p>'}
       ${sportSeg()}
-      <label class="row"><span>Follow ${state.sport === 'ride' ? 'roads and cycleways' : 'paths'}</span><input class="switch" type="checkbox" role="switch" data-change="snap" ${plan.snap ? 'checked' : ''}></label>
-      ${plan.wps.length > 1 ? `<div class="row loop-row">
-        <label for="fitDist">Resize to</label>
-        <span class="loop-field"><input class="num-input" id="fitDist" type="text" inputmode="decimal" enterkeyhint="go" autocomplete="off" maxlength="5" data-change="fitDist" value="${state.fitDist ?? loopTarget()}"> <span class="muted">${unit().label}</span></span>
-        <button class="btn btn-auto btn-small" data-act="resizePlan" ${fitBusy ? 'disabled data-busy' : ''}>${fitBusy ? 'Resizing…' : 'Resize'}</button>
-      </div>` : ''}
+      ${plan.wps.length > 1 && state.resizing ? `<div class="resize-row">
+        <div class="stepper" role="group" aria-label="New distance">
+          <button data-act="fitLess" aria-label="Shorter">${STEP_ICON.less}</button>
+          <span class="loop-field"><input class="num-input" id="fitDist" type="text" inputmode="decimal" enterkeyhint="go" autocomplete="off" maxlength="5" data-change="fitDist" aria-label="New distance in ${unit().label}" value="${state.fitDist ?? loopTarget()}"> <span class="muted">${unit().label}</span></span>
+          <button data-act="fitMore" aria-label="Longer">${STEP_ICON.more}</button>
+        </div>
+        <button class="btn" data-act="resizePlan" ${fitBusy ? 'disabled data-busy' : ''}>${fitBusy ? 'Resizing…' : 'Resize'}</button>
+        <button class="resize-close" data-act="toggleResize" aria-label="Close resize"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>` : `<div class="plan-tools">
+        <label class="tool-switch"><input class="switch" type="checkbox" role="switch" data-change="snap" ${plan.snap ? 'checked' : ''}><span>Follow ${state.sport === 'ride' ? 'roads' : 'paths'}</span></label>
+        ${plan.wps.length > 1 ? '<button class="btn btn-auto btn-small" data-act="toggleResize">Resize</button>' : ''}
+      </div>`}
       <div class="actions">
         <button class="btn" data-act="runPlan" ${ready ? '' : 'disabled'}>${SPORTS[state.sport].follow}</button>
         <button class="btn btn-primary" data-act="save" ${ready ? '' : 'disabled'}>Save route</button>
@@ -2169,6 +2191,8 @@
     resizePlan,
     planHelp() { state.planHelp = !state.planHelp; render(); },
     loopLess: () => stepLoop(-1), loopMore: () => stepLoop(1),
+    toggleResize() { state.resizing = !state.resizing; render(); },
+    fitLess: () => stepFit(-1), fitMore: () => stepFit(1),
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
     goRun: () => go('run'), goPlan: () => go('plan'),
