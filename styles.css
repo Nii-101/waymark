@@ -764,3 +764,37 @@ body.running .tab-pill { display: none; }
 /* Map pins: the pin is placed by the map and never transformed; its child carries any size or rotation. */
 .pin { display: block; }
 .pin > .mark, .pin > .token { display: grid; place-items: center; width: 100%; height: 100%; transform-origin: center; }
+
+/* ---------- Level up ---------- */
+@property --p { syntax: "<number>"; inherits: true; initial-value: 0; }
+.levelup { display: grid; justify-items: center; gap: 10px; width: min(100%, 340px); color: #fff; text-align: center; }
+.levelup-stage { position: relative; display: grid; place-items: center; width: 240px; height: 240px; margin-bottom: 6px; }
+.medal-big { width: 148px; height: 148px; --p: 1; animation: medal-in .6s var(--spring) both, rim-fill .9s .15s var(--glide) both; }
+.medal-big::before { inset: 10px; background: #0E0E10; }
+.medal-big::after { inset: 18px; }
+.medal-big b { position: absolute; font-size: 76px; }
+.medal-big .was { animation: num-out .45s .85s var(--glide) both; }
+.medal-big .now { animation: num-in .55s .9s var(--spring) both; }
+.rays {
+  position: absolute; inset: 0; border-radius: 50%; opacity: .55;
+  background: repeating-conic-gradient(from 0deg, rgba(245, 179, 1, .55) 0 7deg, transparent 7deg 22.500deg);
+  -webkit-mask: radial-gradient(circle, transparent 34%, #000 36%, transparent 70%); mask: radial-gradient(circle, transparent 34%, #000 36%, transparent 70%);
+  animation: rays-in .8s .85s var(--glide) both, rays-turn 14s .85s linear infinite;
+}
+.sparks { position: absolute; left: 50%; top: 50%; }
+.sparks i {
+  position: absolute; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: var(--token); rotate: var(--a);
+  animation: spark-out .9s var(--d) cubic-bezier(.1, .7, .3, 1) both;
+}
+.levelup-kicker { padding: 5px 14px; border-radius: var(--r-capsule); background: var(--token); color: var(--ink); font: 600 16px/22px var(--font); animation: rise-in .5s 1.05s var(--glide) both; }
+.levelup-title { font: italic 700 64px/60px var(--font-num); animation: rise-in .5s 1.15s var(--glide) both; }
+.levelup-note { max-width: 280px; color: #C7C7CC; text-wrap: balance; animation: rise-in .5s 1.25s var(--glide) both; }
+.levelup .btn { width: 100%; margin-top: 10px; animation: rise-in .5s 1.4s var(--glide) both; }
+@keyframes medal-in { from { scale: .4; opacity: 0; } }
+@keyframes rim-fill { from { --p: 0; } }
+@keyframes num-out { to { translate: 0 -34px; opacity: 0; } }
+@keyframes num-in { from { translate: 0 34px; opacity: 0; scale: .6; } }
+@keyframes rays-in { from { scale: .5; opacity: 0; } }
+@keyframes rays-turn { to { rotate: 360deg; } }
+@keyframes spark-out { from { transform: translateY(-70px) scale(1); opacity: 1; } to { transform: translateY(-150px) scale(.2); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .medal-big .was { display: none; } .rays { animation: none; } }

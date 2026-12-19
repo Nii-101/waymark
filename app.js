@@ -738,6 +738,8 @@
       drawRun(); render();
       return toast(`${SPORTS[record.sport].Noun} not saved. No GPS points were recorded.`);
     }
+    const tokensBefore = data.runs.reduce((sum, x) => sum + (x.tokens?.got || 0), 0), tokensNow = tokensBefore + (record.tokens?.got || 0);
+    if (Math.floor(tokensNow / 20) > Math.floor(tokensBefore / 20)) levelUp = { from: 1 + Math.floor(tokensBefore / 20), to: 1 + Math.floor(tokensNow / 20), total: tokensNow };
     await putItem('runs', record);
     state.tab = 'history'; state.seg = 'runs'; state.detail = { kind: 'runs', id: record.id };
     showTab(); updateCue(); celebrate(record, newBest);
@@ -1073,6 +1075,29 @@
     c.letterSpacing = '0px';
   }
   let poster = null; // what the finish screen is showing: { run, o }
+  let levelUp = null; // set when a finished run crosses a level: { from, to, total }
+  /** The level-up moment: the medal's rim sweeps full, the number rolls over, gold flies out. */
+  function showLevelUp() {
+    const { from, to, total } = levelUp, el = $('#finish');
+    levelUp = null; poster = null;
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const sparks = calm ? '' : Array.from({ length: 16 }, (_, i) => `<i style="--a:${i * 22.5}deg;--d:${(0.9 + (i % 4) * 0.05).toFixed(2)}s"></i>`).join('');
+    el.innerHTML = `
+      <div class="levelup">
+        <div class="levelup-stage">
+          <div class="rays" aria-hidden="true"></div>
+          <div class="sparks" aria-hidden="true">${sparks}</div>
+          <div class="medal medal-big"><b class="was">${from}</b><b class="now">${to}</b></div>
+        </div>
+        <p class="levelup-kicker">Level up</p>
+        <p class="levelup-title">Level ${to}</p>
+        <p class="levelup-note">${total} tokens collected so far. A fresh trail of 20 starts now.</p>
+        <button class="btn btn-primary" data-act="closeFinish">Keep going</button>
+      </div>`;
+    el.setAttribute('aria-label', `Level up. You reached level ${to}.`);
+    $('button', el).focus();
+    setTimeout(() => { tones([523, 659, 784, 1047, 1319], 0.11); navigator.vibrate?.([60, 50, 60, 50, 60, 50, 260]); }, calm ? 0 : 850); // lands with the number
+  }
   const posterFile = () => new Promise(res => $('#poster').toBlob(blob => res(new File([blob], 'waymark-run.png', { type: 'image/png' })), 'image/png'));
   const canShareImage = () => { try { return !!navigator.canShare?.({ files: [new File([''], 'a.png', { type: 'image/png' })] }); } catch { return false; } };
   /** The end-of-run screen. `quiet` opens it later from History, without the fanfare. */
@@ -1724,7 +1749,9 @@
     },
     sharePoster,
     shareRun() { const run = currentDetail(), runs = effortsOf(run.routeId); celebrate(run, runs.length > 1 && bestOf(runs) === run, true); },
-    closeFinish() { poster = null; $('#finish').hidden = true; $('#finish').innerHTML = ''; $('.sheet').inert = $('.mapwrap').inert = false; },
+    closeFinish() {
+      if (levelUp) return showLevelUp(); // the poster is followed by the level-up moment when one was earned
+      poster = null; $('#finish').hidden = true; $('#finish').innerHTML = ''; $('.sheet').inert = $('.mapwrap').inert = false; },
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
     importGpx: () => gpxPicker.click(),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
