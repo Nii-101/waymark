@@ -1080,22 +1080,52 @@
      the moment it changes. The same block sits on a past activity so it can be added or changed later. */
   const EFFORT = ['Easy', 'Steady', 'Hard', 'Tough', 'All out'];
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const RAMP = ['#F5B301', '#F79A0B', '#F97D14', '#F4601A', '#E8421A']; // the poster's gold running to orange
+  const MIC = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.500a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3zM6 11.500a6 6 0 0 0 12 0M12 17.500v3"/></svg>';
+  /**
+   * Effort is one ramp of five rising bars: tap a bar or slide a thumb across, and it fills up to there
+   * with the chosen word shown beside the question. The note is one wide button to speak, which becomes
+   * a listening state; the words appear underneath and can be edited by hand.
+   */
   function logBlock(run) {
-    const log = run.log || {};
+    const log = run.log || {}, feel = log.feel || 0, note = log.note || '';
     return `
       <div class="log" data-run="${run.id}">
-        <p class="log-q" id="logQ-${run.id}">How hard was that?</p>
-        <div class="effort" role="radiogroup" aria-labelledby="logQ-${run.id}">
-          ${EFFORT.map((label, i) => `<button role="radio" aria-checked="${log.feel === i + 1}" data-feel="${i + 1}"><i style="--h:${0.3 + i * 0.175}"></i><span>${label}</span></button>`).join('')}
+        <div class="log-head"><span id="logQ-${run.id}">How hard was it?</span><b class="log-word">${feel ? EFFORT[feel - 1] : ''}</b></div>
+        <div class="ramp" role="radiogroup" aria-labelledby="logQ-${run.id}">
+          ${EFFORT.map((label, i) => `<button role="radio" aria-checked="${feel === i + 1}" aria-label="${label}" data-feel="${i + 1}" class="${i < feel ? 'lit' : ''}" style="--h:${0.36 + i * 0.16};--c:${RAMP[i]}"><i></i></button>`).join('')}
         </div>
-        <div class="note-row">
-          ${Recognition ? `<button class="mic" data-act="dictate" aria-pressed="false" aria-label="Speak a note">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.500a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3zM6 11.500a6 6 0 0 0 12 0M12 17.500v3"/></svg></button>` : ''}
-          <textarea class="note" rows="1" data-change="note" aria-label="Note" placeholder="${Recognition ? 'Say or type a note' : 'Type a note'}">${esc(log.note || '')}</textarea>
+        <div class="ramp-ends" aria-hidden="true"><span>Easy</span><span>All out</span></div>
+        <div class="voice">
+          ${Recognition ? `<button class="talk" data-act="dictate" aria-pressed="false">
+            <span class="talk-mic">${MIC}</span><span class="talk-label">${note ? 'Add to your note' : 'Say how it went'}</span>
+            <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></button>
+          <button class="type-note" data-act="typeNote" aria-label="Type a note instead" ${note ? 'hidden' : ''}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 7.500h17v9h-17zM7 11h.010M10.500 11h.010M14 11h.010M17.500 11h.010M8 14h8"/></svg></button>` : ''}
         </div>
-        <p class="foot log-hint" role="status">${Recognition ? '' : 'Tip: the microphone on your keyboard can type this for you.'}</p>
+        <textarea class="note" rows="1" data-change="note" aria-label="Note" placeholder="How it went: legs, weather, anything" ${note || !Recognition ? '' : 'hidden'}>${esc(note)}</textarea>
+        <p class="foot log-hint" role="status"></p>
       </div>`;
   }
+  /** Fill the ramp up to bar n (0 clears it) and keep the choice. */
+  function setEffort(block, n) {
+    block.querySelectorAll('.ramp button').forEach((b, i) => { b.classList.toggle('lit', i < n); b.setAttribute('aria-checked', i + 1 === n); });
+    $('.log-word', block).textContent = n ? EFFORT[n - 1] : '';
+    saveLog(block.dataset.run, { feel: n || null });
+  }
+  // Sliding a thumb along the ramp picks as it goes.
+  let rampAt = 0, rampSlid = false;
+  document.addEventListener('pointerdown', e => {
+    const ramp = e.target.closest?.('.ramp'); if (!ramp) return;
+    rampAt = [...ramp.children].findIndex(b => b.getAttribute('aria-checked') === 'true') + 1; rampSlid = false;
+  });
+  document.addEventListener('pointermove', e => {
+    if (!e.buttons && e.pointerType === 'mouse') return;
+    const bar = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.ramp button');
+    if (!bar || !e.target.closest?.('.ramp')) return;
+    const n = Number(bar.dataset.feel);
+    if (n !== rampAt) { rampAt = n; rampSlid = true; setEffort(bar.closest('.log'), n); navigator.vibrate?.(8); }
+  });
   /** Merge a change into the log at once, then store it, so two quick changes can't overwrite each other. */
   function saveLog(id, patch) {
     const run = data.runs.find(x => x.id === id);
@@ -1119,7 +1149,8 @@
     const rec = new Recognition();
     voice = { rec, box, id, base: box.value.trim(), on: true };
     rec.lang = navigator.language || 'en-US'; rec.interimResults = true; rec.continuous = false;
-    const show = heard => { box.value = [voice.base, heard.trim()].filter(Boolean).join(' '); growNote(box); };
+    const label = $('.talk-label', btn), typeBtn = $('.type-note', block);
+    const show = heard => { box.hidden = false; box.value = [voice.base, heard.trim()].filter(Boolean).join(' '); growNote(box); };
     rec.onresult = e => show(Array.from(e.results).map(r => r[0].transcript).join(' '));
     rec.onerror = e => {
       if (e.error === 'no-speech' || e.error === 'aborted') return;        // silence: keep listening
@@ -1133,13 +1164,17 @@
       voice.base = box.value.trim();                                         // keep what was heard so far
       if (voice.on && box.isConnected) { try { rec.start(); return; } catch { /* fall through and stop */ } }
       voice.on = false;
-      btn.setAttribute('aria-pressed', 'false'); btn.setAttribute('aria-label', 'Speak a note');
-      if (hint.textContent === 'Listening… tap the mic when you’re done.') hint.textContent = box.value ? 'Note saved. You can edit it.' : '';
+      btn.setAttribute('aria-pressed', 'false');
+      label.textContent = box.value ? 'Add to your note' : 'Say how it went';
+      if (typeBtn) typeBtn.hidden = !!box.value;
+      if (!box.value) box.hidden = true;
+      if (hint.textContent === 'Tap the button again when you’re done.') hint.textContent = '';
       saveLog(id, { note: box.value.trim() });
     };
     try { rec.start(); } catch { hint.textContent = 'Couldn’t start listening. You can type your note.'; voice = null; return; }
-    btn.setAttribute('aria-pressed', 'true'); btn.setAttribute('aria-label', 'Stop listening');
-    hint.textContent = 'Listening… tap the mic when you’re done.';
+    btn.setAttribute('aria-pressed', 'true');
+    label.textContent = 'Listening…';
+    hint.textContent = 'Tap the button again when you’re done.';
     navigator.vibrate?.(20);
   }
 
@@ -1833,6 +1868,7 @@
     goRun: () => go('run'), goPlan: () => go('plan'),
     back() { state.detail = null; showTab(); },
     dictate,
+    typeNote(btn) { const box = $('.note', btn.closest('.log')); box.hidden = false; btn.hidden = true; box.focus(); },
     replayRun() { const run = currentDetail(); startReplay(run, bestOf(effortsOf(run.routeId).filter(x => x.id !== run.id))); },
     replayRoute() { const runs = effortsOf(currentDetail().id); startReplay(runs[0], bestOf(runs.slice(1))); },
     endReplay() { stopReplay(); showTab(); },
@@ -1866,11 +1902,12 @@
     if (Date.now() < clickGuard) return;
     const el = e.target.closest('button'); if (!el || el.disabled) return;
     if (el.classList.contains('tab') || el.closest('.seg') || el.dataset.act === 'toggleUnits') navigator.vibrate?.(8); // a tick you can feel
-    if (el.dataset.feel) { // effort: one tap picks it, a second tap on the same one clears it
-      const group = el.closest('.effort'), on = el.getAttribute('aria-checked') !== 'true';
-      group.querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', b === el && on));
+    if (el.dataset.feel) { // effort: a tap fills the ramp to that bar; tapping the chosen bar again clears it
+      const n = Number(el.dataset.feel), block = el.closest('.log');
+      if (rampSlid) { rampSlid = false; return; } // the slide already chose; this is just the finger lifting
+      rampAt = el.getAttribute('aria-checked') === 'true' ? 0 : n;
       navigator.vibrate?.(10);
-      return saveLog(el.closest('.log').dataset.run, { feel: on ? Number(el.dataset.feel) : null });
+      return setEffort(block, rampAt);
     }
     if (el.dataset.act) return actions[el.dataset.act]?.(el);
     if (el.classList.contains('tab')) return go(el.dataset.tab);
