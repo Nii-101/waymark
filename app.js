@@ -403,9 +403,31 @@
     }
     el.hidden = !text;
     $('#cueText').textContent = text;
-    $('#cueArrow').style.visibility = angle == null ? 'hidden' : 'visible';
+    $('#cueArrow').style.display = angle == null ? 'none' : '';
     if (angle != null) $('#cueArrow').style.rotate = `${Math.max(-150, Math.min(150, angle))}deg`;
     $('#pCue').textContent = text;
+    pocketMap();
+  }
+  /**
+   * Pocket mode's mini-map: the route for the next 160 m or so, drawn in grey on black with "ahead" at the
+   * top, you at the bottom and the next turn ringed. No map tiles, so the screen stays almost all black.
+   */
+  function pocketMap() {
+    const el = $('#pMap'), g = guide;
+    if ($('#pocket').hidden || !g || !state.me || !state.run) { el.innerHTML = ''; el.setAttribute('hidden', ''); return; }
+    el.removeAttribute('hidden'); // an SVG element has no .hidden property
+    const h = rad(heading ?? 0), k = 0.85, lat0 = state.me.lat, lng0 = state.me.lng, east = 111320 * Math.cos(rad(lat0));
+    const place = ll => {
+      const dx = (ll[1] - lng0) * east, dy = (ll[0] - lat0) * 111320;
+      return [100 + (dx * Math.cos(h) - dy * Math.sin(h)) * k, 160 - (dx * Math.sin(h) + dy * Math.cos(h)) * k];
+    };
+    const near = g.pts.filter(p => p.d >= g.prog - 40 && p.d <= g.prog + 230).map(p => place(p.ll).map(v => v.toFixed(1)).join(','));
+    const turn = g.off ? null : g.turns.find(t => t.d > g.prog - 5 && t.d <= g.prog + 230);
+    const tp = turn && place(g.pts.reduce((best, p) => Math.abs(p.d - turn.d) < Math.abs(best.d - turn.d) ? p : best).ll);
+    el.innerHTML = `
+      ${near.length > 1 ? `<polyline points="${near.join(' ')}" fill="none" stroke="#8E8E93" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
+      ${tp ? `<circle cx="${tp[0].toFixed(1)}" cy="${tp[1].toFixed(1)}" r="9" fill="#000" stroke="#F5B301" stroke-width="3"/>` : ''}
+      <path d="M100 148 109 170 100 165 91 170Z" fill="#fff"/>`;
   }
 
   /* ---------- Location ---------- */
@@ -706,7 +728,7 @@
   function lockScreen() {
     pocket.hidden = false;
     $('.sheet').inert = $('.mapwrap').inert = true;
-    updateRunStats(); unlockBtn.focus();
+    updateRunStats(); pocketMap(); unlockBtn.focus();
   }
   function unlockScreen() {
     endHold();
@@ -860,7 +882,7 @@
     burst(where, points);
     const all = r.tokens.every(t => t.got);
     gamePop(`+${points}`, all ? 'All tokens!' : r.streak > 1 ? `Streak ×${r.streak}` : 'Checkpoint');
-    const el = $('#rTok'); if (el) { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+    const el = $('#rTok'); if (el) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
   }
   /** Sparks flying out of a token as it's collected. */
   function burst(ll, points) {
