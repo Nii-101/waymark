@@ -529,3 +529,70 @@ body.heading-up .mark, body.heading-up .token { transition: rotate .5s linear; }
 .item svg.sport { color: var(--fg); }
 .btn svg.inline { vertical-align: -6px; margin-right: 8px; }
 .title-sport { display: flex; align-items: center; gap: 8px; }
+
+/* ==========================================================================
+   Motion. Short, answers a touch, never loops for decoration.
+   Everything here is switched off by the reduced-motion rule at the end.
+   ========================================================================== */
+:root { --ease-out: cubic-bezier(.2, .8, .2, 1); --spring: cubic-bezier(.3, 1.45, .5, 1); }
+.tabs { grid-template-columns: repeat(4, 1fr); }
+.tab svg { padding: 4px 14px; }
+
+/* Press feedback */
+.btn, .chip, .fab, .hero .unit, .seg button, .link, .back { transition: scale .12s var(--ease-out), translate .12s var(--ease-out), background-color .18s, color .18s, box-shadow .18s; }
+.btn:active:not(:disabled), .chip:active:not(:disabled), .fab:active, .hero .unit:active { scale: .96; }
+.link:active, .back:active { opacity: .6; }
+.item { border-radius: 10px; transition: background-color .15s; }
+.item:active { background: var(--fill-card); }
+.item > svg:last-child { transition: translate .18s var(--ease-out); }
+.item:active > svg:last-child { translate: 4px 0; }
+.grab i { transition: width .18s var(--spring), background-color .18s; }
+.grab:active i { width: 60px; background: var(--fg); }
+.hero .unit svg { transition: rotate .3s var(--spring); }
+.hero .unit:active svg { rotate: 180deg; }
+.fab-compass svg { transition: rotate .45s var(--spring); }
+.fab-compass[aria-pressed="true"] svg { rotate: 360deg; }
+.switch:active::after { width: 31px; }
+.switch:checked:active::after { transform: translateX(16px); }
+.btn[data-busy] { animation: breathe 1s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .2; } }
+
+/* Tabs: the pill behind the icon springs in */
+.tab svg { transition: scale .2s var(--spring), background-color .2s; }
+.tab:active svg { scale: .88; }
+.tab[aria-selected="true"] svg { animation: tab-in .34s var(--spring); }
+@keyframes tab-in { from { scale: .7; } }
+
+/* A new screen rises in, one block after another */
+#view.enter > * { animation: rise-in .34s var(--ease-out) both; }
+#view.enter > :nth-child(2) { animation-delay: .04s; }
+#view.enter > :nth-child(3) { animation-delay: .08s; }
+#view.enter > :nth-child(4) { animation-delay: .12s; }
+#view.enter > :nth-child(n+5) { animation-delay: .16s; }
+@keyframes rise-in { from { opacity: 0; translate: 0 12px; } }
+.hero > span { display: inline-block; }
+.hero > span.bump { animation: bump .34s var(--spring); }
+@keyframes bump { 40% { scale: 1.1; } }
+#mini { animation: rise-in .25s var(--ease-out); }
+
+/* On the map: routes sweep in, new points pop */
+.leaflet-overlay-pane path.draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw-in .9s var(--ease-out) forwards; }
+@keyframes draw-in { to { stroke-dashoffset: 0; } }
+.wp-new::after { animation: wp-pop .32s var(--spring); }
+@keyframes wp-pop { from { scale: 0; } }
+.cue.now { animation: cue-pulse .6s ease-in-out 3; }
+@keyframes cue-pulse { 50% { scale: 1.07; } }
+
+/* Charts and bars fill in */
+.sheet svg.profile { animation: wipe-in .9s var(--ease-out) both; }
+@keyframes wipe-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+.bar i { transform-origin: left; animation: grow .8s var(--ease-out) both; }
+@keyframes grow { from { transform: scaleX(0); } }
+
+/* Overlays fade instead of snapping */
+.pocket, .finish { animation: fade-in .25s ease-out; }
+@keyframes fade-in { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

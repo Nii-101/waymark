@@ -266,6 +266,14 @@
     const line = L.polyline(pts, { color: under ? (dark ? '#fff' : INK) : (dark ? '#FF5A2E' : ACCENT), weight: under ? 4 : 6, interactive: false }).addTo(group);
     return [casing, line];
   }
+  /** Make freshly drawn lines sweep in from their start. */
+  function drawIn(lines) {
+    for (const l of lines) {
+      const path = l._path; if (!path) continue;
+      path.setAttribute('pathLength', '1'); path.classList.add('draw');
+      setTimeout(() => { path.classList.remove('draw'); path.removeAttribute('pathLength'); }, 1100);
+    }
+  }
   function dot(group, ll, kind) {
     const styles = {
       start: { radius: 7, color: '#fff', weight: 3, fillColor: INK, fillOpacity: 1 },
@@ -425,6 +433,7 @@
       }
     }
     el.hidden = !text;
+    el.classList.toggle('now', /^(Turn|Bear|Sharp)[^0-9]*$/.test(text)); // at the turn itself, the banner pulses
     $('#cueText').textContent = text;
     $('#cueArrow').style.display = angle == null ? 'none' : '';
     if (angle != null) $('#cueArrow').style.rotate = `${Math.max(-150, Math.min(150, angle))}deg`;
@@ -557,9 +566,9 @@
     plan.wps = wps; plan.legs = legs;
     planChanged();
   }
-  function wpMarker(group, i, kind) {
+  function wpMarker(group, i, kind, fresh) {
     const m = L.marker(plan.wps[i], {
-      icon: L.divIcon({ className: `wp wp-${kind}`, iconSize: [36, 36] }),
+      icon: L.divIcon({ className: `wp wp-${kind} ${fresh ? 'wp-new' : ''}`, iconSize: [36, 36] }),
       draggable: true, keyboard: false, zIndexOffset: { start: 1000, end: 500, mid: 0 }[kind],
     }).addTo(group);
     m.on('dragend', () => {
@@ -591,13 +600,15 @@
     planChanged();
     toast('Route cleared', { label: 'Undo', fn: undoPlan });
   }
+  let wpCount = 0;
   function drawPlan() {
     const g = layers.plan; g.clearLayers();
     const line = planLine();
     drawLine(g, line);
     unitMarks(g, line);
-    const last = plan.wps.length - 1;
-    plan.wps.forEach((p, i) => wpMarker(g, i, i === 0 ? 'start' : i === last ? 'end' : 'mid'));
+    const last = plan.wps.length - 1, grew = plan.wps.length > wpCount; // only a point just added pops in
+    wpCount = plan.wps.length;
+    plan.wps.forEach((p, i) => wpMarker(g, i, i === 0 ? 'start' : i === last ? 'end' : 'mid', grew && i === last));
   }
   async function saveRoute() {
     if (plan.legs.length < 1) return;
@@ -706,7 +717,8 @@
   function drawRun() {
     const g = layers.run; g.clearLayers(); trackLines = [];
     if (state.follow) {
-      drawLine(g, state.follow.line, { under: true });
+      const under = drawLine(g, state.follow.line, { under: true });
+      if (!state.run) drawIn(under);
       dot(g, state.follow.line[0], 'start');
     }
     if (state.run?.tokens) drawTokens(g, state.run.tokens);
@@ -1245,11 +1257,11 @@
     ensureElevation();
     if (state.detail.kind === 'routes') {
       const line = item.legs.flat();
-      drawLine(g, line); unitMarks(g, line);
+      drawIn(drawLine(g, line)); unitMarks(g, line);
       dot(g, line.at(-1), 'end'); dot(g, line[0], 'start');
       fitTo(line);
     } else {
-      segments(item.points).forEach(seg => drawLine(g, seg));
+      segments(item.points).forEach(seg => drawIn(drawLine(g, seg)));
       dot(g, item.points.at(-1), 'end'); dot(g, item.points[0], 'start');
       fitTo(item.points);
     }
@@ -1311,7 +1323,7 @@
       <div class="row loop-row">
         <label for="loopDist">Loop of</label>
         <span class="loop-field"><input class="num-input" id="loopDist" type="number" inputmode="decimal" min="0.5" max="60" step="0.5" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
-        <button class="btn btn-auto btn-small" data-act="suggestLoop" ${loopBusy ? 'disabled' : ''}>${loopBusy ? 'Finding…' : 'Suggest'}</button>
+        <button class="btn btn-auto btn-small" data-act="suggestLoop" ${loopBusy ? 'disabled data-busy' : ''}>${loopBusy ? 'Finding…' : 'Suggest'}</button>
       </div>`;
     const d = lineLength(planLine()), ready = plan.legs.length > 0;
     return `
@@ -1397,8 +1409,14 @@
       </div>
       ${items.length ? `<ul class="list">${rows}</ul>` : empty}
       <div class="actions"><button class="btn" data-act="importGpx">Import GPX</button></div>
+      ${levelCard()}`;
+  }
+
+  function viewSettings() {
+    const toggle = (label, key, on) => `<label class="row"><span>${label}</span><input class="switch" type="checkbox" role="switch" data-change="${key}" ${on ? 'checked' : ''}></label>`;
+    return `
+      <h2 class="title">Settings</h2>
       <div class="settings">
-        ${levelCard()}
         <div class="row"><span>Distance units</span>
           <div class="seg seg-small" role="group" aria-label="Distance units">
             <button data-units="km" aria-pressed="${state.units === 'km'}">km</button>
@@ -1408,9 +1426,12 @@
           <div class="seg seg-small" role="group" aria-label="Appearance">
             ${['auto', 'light', 'dark'].map(t => `<button data-theme-set="${t}" aria-pressed="${state.theme === t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}
           </div></div>
-      </div>`;
+        ${toggle('Turn the map to face ahead', 'headingUp', state.headingUp)}
+        ${toggle('Spoken turn cues', 'voice', state.voiceOn)}
+        ${toggle('Checkpoint tokens', 'tokens', state.tokensOn)}
+      </div>
+      <p class="foot">Runs, rides and routes are kept on this device only. Clearing this site’s data in your browser removes them, so export anything you want to keep.</p>`;
   }
-
   function viewDetail() {
     const item = currentDetail(), back = `<button class="back" data-act="back">${svg('left')}History</button>`;
     if (state.detail.kind === 'routes') {
@@ -1467,7 +1488,7 @@
     const r = state.run;
     if (state.tab === 'run') return r ? `${distText(r.distance)} · ${fmtDur(elapsedMs(r) / 1000)}` : 'Run';
     if (state.tab === 'plan') return plan.legs.length ? distText(lineLength(planLine())) : 'Plan a route';
-    return 'History';
+    return state.tab === 'settings' ? 'Settings' : 'History';
   }
   function setSheet(min) {
     sheetMin = min;
@@ -1484,10 +1505,18 @@
   });
   grab.addEventListener('click', () => { if (grabDragged) grabDragged = false; else setSheet(!sheetMin); });
 
+  let viewKey = '', lastFigure = null;
   function render() {
     document.body.dataset.tab = state.tab;
     $('#mini').textContent = miniText();
-    $('#view').innerHTML = { plan: viewPlan, run: viewRun, history: viewHistory }[state.tab]();
+    const view = $('#view');
+    view.innerHTML = { plan: viewPlan, run: viewRun, history: viewHistory, settings: viewSettings }[state.tab]();
+    // Play the entry animation only when the screen actually changes, not on every refresh of the same one.
+    const key = [state.tab, state.seg, state.detail?.id || '', state.replay ? 'replay' : '', state.tab === 'plan' ? !!plan.wps.length : '', state.tab === 'run' ? !!state.run : ''].join('|');
+    if (key !== viewKey) { viewKey = key; view.scrollTop = 0; view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter'); }
+    const figure = $('.hero > span', view)?.textContent;
+    if (state.tab === 'plan' && figure && lastFigure && figure !== lastFigure) $('.hero > span', view).classList.add('bump'); // the distance nudges when it changes
+    lastFigure = state.tab === 'plan' ? figure : null;
     document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', t.dataset.tab === state.tab));
     const goSport = state.run ? sportKey(state.run) : state.sport; // the middle tab is named for what you're doing
     $('.tab[data-tab="run"] span').textContent = SPORTS[goSport].Noun;
@@ -1581,6 +1610,7 @@
   document.addEventListener('click', e => {
     if (Date.now() < clickGuard) return;
     const el = e.target.closest('button'); if (!el || el.disabled) return;
+    if (el.classList.contains('tab') || el.closest('.seg') || el.dataset.act === 'toggleUnits') navigator.vibrate?.(8); // a tick you can feel
     if (el.dataset.act) return actions[el.dataset.act]?.();
     if (el.classList.contains('tab')) return go(el.dataset.tab);
     if (el.dataset.seg) { state.seg = el.dataset.seg; return render(); }
@@ -1596,6 +1626,8 @@
   });
   document.addEventListener('change', async e => {
     const what = e.target.dataset.change;
+    if (e.target.matches('.switch')) navigator.vibrate?.(8);
+    if (what === 'headingUp') { state.headingUp = e.target.checked; store.set('headingUp', state.headingUp); layoutMap(); }
     if (what === 'voice') { state.voiceOn = e.target.checked; store.set('voice', state.voiceOn); if (state.voiceOn) speak('Voice cues on'); }
     if (what === 'tokens') { state.tokensOn = e.target.checked; store.set('tokens', state.tokensOn); drawRun(); }
     if (what === 'snap') { plan.snap = e.target.checked; store.set('plan', { wps: plan.wps, legs: plan.legs, snap: plan.snap, editId: plan.editId }); }
