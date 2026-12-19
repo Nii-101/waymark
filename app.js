@@ -302,8 +302,8 @@
     pts = pts.map(pair);
     requestAnimationFrame(() => {
       map.invalidateSize({ pan: false });
-      if (pts.length === 1) map.setView(pts[0], Math.max(map.getZoom(), 15));
-      else map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [48, 64], paddingBottomRight: [48, 112], maxZoom: 17 }); // room for the chips and the sheet's corners
+      if (pts.length === 1) { map.setView(pts[0], Math.max(map.getZoom(), 15), { animate: false }); map.panTo(viewCentre(pts[0])); }
+      else map.fitBounds(L.latLngBounds(pts), { paddingTopLeft: [48, 64], paddingBottomRight: [48, coveredBy() + 72], maxZoom: 17 }); // clear of the panel and the chips above it
     });
   }
   const segments = points => {
@@ -354,11 +354,17 @@
     const btn = $('#compass'); if (btn) btn.setAttribute('aria-pressed', state.headingUp);
   }
   new ResizeObserver(() => { if (mapBig) { mapBig = false; layoutMap(); } }).observe(wrapEl);
-  /** In heading-up, sit below centre so more of what's ahead is on screen. */
+  /* On a phone the map fills the screen and the panel slides over it, so the map never has to resize.
+     Anything centred or fitted has to aim for the part of the map the panel leaves visible. */
+  const phone = matchMedia('(max-width: 899px)');
+  let sheetTarget = 0; // the panel's height once any resize animation has finished
+  const coveredBy = () => phone.matches ? (sheetTarget || $('.sheet').offsetHeight) : 0;
+  /** Where the map's centre must be for `ll` to sit mid-way up the visible map (lower down in heading-up). */
   function viewCentre(ll) {
-    if (!rotating()) return ll;
-    const k = wrapEl.clientHeight * 0.2, p = map.project(ll);
-    return map.unproject(p.add([Math.sin(rad(heading)) * k, -Math.cos(rad(heading)) * k]));
+    const H = wrapEl.clientHeight, on = rotating();
+    const dy = (H - coveredBy()) * (on ? 0.68 : 0.5) - H / 2, h = on ? rad(heading) : 0;
+    if (Math.abs(dy) < 2) return ll;
+    return map.unproject(map.project(ll).add([Math.sin(h) * dy, -Math.cos(h) * dy]));
   }
 
   /* ---------- Turn cues ---------- */
@@ -470,19 +476,23 @@
     if (state.geo !== 'ready') state.geo = 'finding';
     watchId = navigator.geolocation.watchPosition(onFix, onGeoError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
   }
+  let meMarker = null, meCircle = null, meRot = 0;
   function onFix(pos) {
     const first = !state.me;
     state.me = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy };
     state.geo = 'ready';
     const ll = [state.me.lat, state.me.lng];
     updateHeading(pos, ll);
-    meLayer.clearLayers();
-    L.circle(ll, { radius: state.me.acc, stroke: false, fillColor: ME, fillOpacity: .12, interactive: false }).addTo(meLayer);
-    L.marker(ll, {
-      icon: L.divIcon({ className: 'me', html: `${heading == null ? '' : `<i style="rotate:${heading.toFixed(0)}deg"></i>`}<b></b>`, iconSize: [44, 44] }),
-      interactive: false, keyboard: false, zIndexOffset: 2000,
-    }).addTo(meLayer);
-    if (centreOnFix || (first && map.getZoom() < 5)) { map.setView(ll, Math.max(map.getZoom(), 16)); centreOnFix = false; }
+    if (!meMarker) {
+      meCircle = L.circle(ll, { radius: state.me.acc, stroke: false, fillColor: ME, fillOpacity: .12, interactive: false }).addTo(meLayer);
+      meMarker = L.marker(ll, { icon: L.divIcon({ className: 'me', html: '<i hidden></i><b></b>', iconSize: [44, 44] }), interactive: false, keyboard: false, zIndexOffset: 2000 }).addTo(meLayer);
+    } else { meCircle.setLatLng(ll).setRadius(state.me.acc); meMarker.setLatLng(ll); }
+    const arrow = meMarker.getElement()?.querySelector('i');
+    if (arrow && heading != null) {
+      meRot += turnBetween(((meRot % 360) + 360) % 360, heading); // turn the short way round
+      arrow.hidden = false; arrow.style.rotate = `${meRot.toFixed(1)}deg`;
+    }
+    if (centreOnFix || (first && map.getZoom() < 5)) { map.setView(ll, Math.max(map.getZoom(), 16), { animate: false }); map.panTo(viewCentre(ll), { animate: false }); centreOnFix = false; }
     else if (followMe && state.tab === 'run') { layoutMap(); map.panTo(viewCentre(ll)); }
     trackFix(pos);
     if (guide && state.run && !state.run.paused) advanceGuide(guide, ll);
@@ -498,7 +508,7 @@
   }
   function locate() {
     followMe = true; layoutMap();
-    if (state.me) map.setView(viewCentre([state.me.lat, state.me.lng]), Math.max(map.getZoom(), 16));
+    if (state.me) { const here = [state.me.lat, state.me.lng]; if (map.getZoom() < 16) map.setView(here, 16, { animate: false }); map.panTo(viewCentre(here)); }
     else { centreOnFix = true; if (state.geo === 'denied') state.geo = 'idle'; startGeo(); }
     if (state.geo === 'unsupported') toast('This browser can’t share your location.');
   }
@@ -718,7 +728,8 @@
     const g = layers.run; g.clearLayers(); trackLines = [];
     if (state.follow) {
       const under = drawLine(g, state.follow.line, { under: true });
-      if (!state.run) drawIn(under);
+      if (!state.run && shownFollow !== state.follow.line) drawIn(under);
+      shownFollow = state.follow.line;
       dot(g, state.follow.line[0], 'start');
     }
     if (state.run?.tokens) drawTokens(g, state.run.tokens);
@@ -1251,17 +1262,20 @@
     state.detail = null; showTab();
     toast(kind === 'runs' ? `${SPORTS[sportKey(item)].Noun} deleted` : 'Route deleted', { label: 'Undo', fn: async () => { await putItem(kind, item); render(); } });
   }
+  let shownDetail = null, shownFollow = null;
   function drawDetail() {
     const g = layers.history; g.clearLayers();
-    const item = currentDetail(); if (!item) return;
+    const item = currentDetail(); if (!item) { shownDetail = null; return; }
+    const sweep = shownDetail !== item.id ? drawIn : x => x; // sweep the line in once, not on every redraw
+    shownDetail = item.id;
     ensureElevation();
     if (state.detail.kind === 'routes') {
       const line = item.legs.flat();
-      drawIn(drawLine(g, line)); unitMarks(g, line);
+      sweep(drawLine(g, line)); unitMarks(g, line);
       dot(g, line.at(-1), 'end'); dot(g, line[0], 'start');
       fitTo(line);
     } else {
-      segments(item.points).forEach(seg => drawIn(drawLine(g, seg)));
+      segments(item.points).forEach(seg => sweep(drawLine(g, seg)));
       dot(g, item.points.at(-1), 'end'); dot(g, item.points[0], 'start');
       fitTo(item.points);
     }
@@ -1491,11 +1505,13 @@
     return state.tab === 'settings' ? 'Settings' : 'History';
   }
   function setSheet(min) {
+    const heightBefore = $('.sheet').offsetHeight;
     sheetMin = min;
     document.body.classList.toggle('sheet-min', min);
     grab.setAttribute('aria-expanded', !min);
     grab.setAttribute('aria-label', min ? 'Show the panel' : 'Shrink the panel for a bigger map');
     $('#mini').textContent = miniText();
+    glideSheet(heightBefore);
   }
   grab.addEventListener('pointerdown', e => { grabY = e.clientY; grabDragged = false; try { grab.setPointerCapture(e.pointerId); } catch { /* not supported */ } });
   grab.addEventListener('pointerup', e => {
@@ -1505,8 +1521,26 @@
   });
   grab.addEventListener('click', () => { if (grabDragged) grabDragged = false; else setSheet(!sheetMin); });
 
-  let viewKey = '', lastFigure = null;
+  let viewKey = '', lastFigure = null, sizeTimer;
+  const sheetEl = $('.sheet');
+  /** Glide the panel from the height it had to the height its new content needs. */
+  function glideSheet(from) {
+    sheetEl.style.transition = 'none'; sheetEl.style.height = '';
+    const to = sheetEl.offsetHeight;
+    sheetTarget = to;
+    if (!phone.matches || !from || Math.abs(to - from) < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) { sheetEl.style.transition = ''; return; }
+    sheetEl.classList.add('sizing');
+    sheetEl.style.height = `${from}px`;
+    void sheetEl.offsetHeight;
+    sheetEl.style.transition = 'height .36s cubic-bezier(.2, .8, .2, 1)';
+    sheetEl.style.height = `${to}px`;
+    clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(() => { sheetEl.style.transition = sheetEl.style.height = ''; sheetEl.classList.remove('sizing'); }, 400);
+  }
+  new ResizeObserver(() => document.documentElement.style.setProperty('--sheet-h', `${sheetEl.offsetHeight}px`)).observe(sheetEl);
+  $('#view').addEventListener('animationend', e => { if (e.target.id === 'view') e.target.classList.remove('enter'); });
   function render() {
+    const heightBefore = sheetEl.offsetHeight;
     document.body.dataset.tab = state.tab;
     $('#mini').textContent = miniText();
     const view = $('#view');
@@ -1528,6 +1562,7 @@
     $('[data-act="loop"]', chips).disabled = plan.wps.length < 2 || planClosed();
     const another = $('[data-act="anotherLoop"]', chips);
     another.hidden = !plan.loop; another.disabled = loopBusy; another.textContent = loopBusy ? 'Finding…' : 'Another loop';
+    glideSheet(heightBefore);
   }
   /** Switch what the map shows to match the tab, then render the sheet. */
   function showTab() {

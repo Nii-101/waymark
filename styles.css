@@ -596,3 +596,30 @@ body.heading-up .mark, body.heading-up .token { transition: rotate .5s linear; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* ==========================================================================
+   Smoothness pass. On a phone the map fills the screen and never resizes; the
+   panel sits over it and glides between heights. Entry effects run once per
+   screen change (the .enter class is removed when they finish), never on a
+   plain refresh.
+   ========================================================================== */
+@media (max-width: 899px) {
+  .mapwrap { position: fixed; inset: 0; margin: 0; min-height: 0; }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; overflow: hidden; will-change: height; }
+  .chips { bottom: calc(var(--sheet-h, 320px) + 12px); }
+}
+.view { flex: 1 1 auto; }
+.sheet.sizing .view { overflow: hidden; }
+
+#view.enter > * { animation: none; }
+#view.enter { animation: view-in .3s var(--ease-out); }
+@keyframes view-in { from { opacity: 0; translate: 0 8px; } }
+.bar i, .sheet svg.profile, #mini { animation: none; }
+#view.enter .bar i { animation: grow .8s var(--ease-out) both; }
+#view.enter svg.profile { animation: wipe-in .9s var(--ease-out) both; }
+
+/* Your dot glides from one GPS fix to the next instead of hopping; the arrow turns the short way. */
+.me { transition: transform 1s linear; }
+.me i { transition: rotate .5s var(--ease-out); }
+body.heading-up #map { transition: transform 1s linear; }
+body.heading-up .mark, body.heading-up .token { transition: rotate 1s linear; }
