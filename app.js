@@ -20,6 +20,7 @@
   const sportKey = item => item?.sport === 'ride' ? 'ride' : 'run'; // records from before cycling are runs
   const sportIcon = (key, cls = 'sport') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${SPORTS[key].icon}"/></svg>`;
   const ELEVATION = 'https://api.open-meteo.com/v1/elevation';
+  const ICON_ROUTE = '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"/>';
 
   const $ = (s, r = document) => r.querySelector(s);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -421,30 +422,44 @@
   function camera(extra = {}, duration = 460) {
     map.easeTo({ padding: padding(), bearing: bearingWanted(), duration: calm() ? 0 : duration, ...extra });
   }
-  let cameraKey = '';
+  let cameraKey = '', fitWanted = null, fitTimer = 0;
+  const cameraState = () => JSON.stringify([padding(), rotating() ? Math.round(heading / 3) : Math.round(bearingWanted())]);
   /** Re-apply padding and bearing when the panel or the mode changed (and only then, so it never fights a gesture). */
   function layoutMap() {
     document.body.classList.toggle('heading-up', rotating());
     $('#compass')?.setAttribute('aria-pressed', state.headingUp);
-    const key = JSON.stringify([padding(), rotating() ? Math.round(heading / 3) : Math.round(bearingWanted())]);
+    if (fitWanted) return;                 // a fit is about to place the camera; don't cut across it
+    const key = cameraState();
     if (key === cameraKey) return;
     cameraKey = key;
     camera();
   }
   /** Go to a point, zooming in to at least `zoom` if given. */
   function goTo(ll, zoom, duration = 600) {
+    fitWanted = null; clearTimeout(fitTimer);
     camera({ center: ll2(ll), ...(zoom ? { zoom: Math.max(map.getZoom(), zoom) } : {}) }, duration);
+    cameraKey = cameraState();
   }
+  /**
+   * Show all of these points. It waits a beat, so that when a screen change both resizes the panel and asks
+   * for a fit, the fit is measured against the panel's new height and nothing interrupts it.
+   */
   function fitTo(pts) {
     if (!pts.length) return;
-    if (pts.length === 1) return goTo(pts[0], 14);
-    const box = new maplibregl.LngLatBounds();
-    for (const p of pts) box.extend(ll2(p));
-    // The map already knows the panel covers its bottom (its padding); this adds room for the top buttons
-    // and the chips above the panel. The padding is set first so the fit is measured against it.
-    map.setPadding(padding());
-    map.fitBounds(box, { padding: { top: 84, bottom: 84, left: 44, right: 44 }, maxZoom: 16, bearing: 0, duration: calm() ? 0 : 650 });
-    cameraKey = JSON.stringify([padding(), 0]);
+    fitWanted = pts.map(pair);
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(() => {
+      const points = fitWanted; fitWanted = null;
+      if (!points) return;
+      if (points.length === 1) return goTo(points[0], 14);
+      const box = new maplibregl.LngLatBounds();
+      for (const p of points) box.extend(ll2(p));
+      // The map already knows the panel covers its bottom (its padding); this adds room for the top buttons
+      // and the chips above the panel. The padding is set first so the fit is measured against it.
+      map.setPadding(padding());
+      map.fitBounds(box, { padding: { top: 84, bottom: 96, left: 44, right: 44 }, maxZoom: 16, bearing: 0, duration: calm() ? 0 : 650 });
+      cameraKey = cameraState();
+    }, 40);
   }
   const inView = ll => map.getBounds().contains(ll2(ll));
 
@@ -683,7 +698,7 @@
     planChanged();
   }
   function outAndBack() {
-    if (!plan.legs.length) return;
+    if (!plan.legs.length || planClosed()) return; // a route that already ends at its start has nothing to go back along
     snapshot();
     const back = plan.legs.slice().reverse().map(leg => leg.slice().reverse());
     plan.wps = plan.wps.concat(plan.wps.slice(0, -1).reverse());
@@ -746,7 +761,7 @@
     armSound(); speak(`${SPORTS[state.sport].Noun} started`); // also unlocks the voice on phones, which need a tap first
     beginRunUi();
     followMe = true;
-    if (state.me) goTo([state.me.lat, state.me.lng], 15);
+    if (state.me) goTo([state.me.lat, state.me.lng], SPORTS[state.sport].pace ? 15.5 : 15); // closer on foot than on a bike
   }
   function beginRunUi() {
     document.body.classList.add('running');
@@ -926,7 +941,8 @@
   let fitBusy = false;
   async function resizePlan() {
     if (fitBusy || plan.wps.length < 2) return;
-    const v = parseFloat($('#fitDist')?.value);
+    const v = parseFloat(String($('#fitDist')?.value).replace(',', '.'));
+    if (v > 0) state.fitDist = v;
     if (!(v >= 0.5 && v <= 100)) return toast('Enter a distance between 0.5 and 100.');
     if (!navigator.onLine) return toast('Resizing needs a connection.');
     const pins = plan.wps.slice();
@@ -976,7 +992,7 @@
   async function suggestLoop(again) {
     if (loopBusy) return;
     const field = $('#loopDist');
-    if (field) { const v = parseFloat(field.value); if (v >= 0.5 && v <= 60) { state.loopDist = v; store.set('loopDist', v); } }
+    if (field) { const v = parseFloat(String(field.value).replace(',', '.')); if (v >= 0.5 && v <= 60) { state.loopDist = v; store.set('loopDist', v); } }
     if (!navigator.onLine) return toast('Loop suggestions need a connection.');
     const target = loopTarget() * unit().m;
     let start = again && plan.loop ? plan.loop.start : null;
@@ -1265,7 +1281,8 @@
     run.log = { ...run.log, ...patch };
     return db.put('runs', run);
   }
-  const growNote = el => { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 96)}px`; fitFinish(); };
+  /** Size the note box to its text: at least three lines, up to five on the finish card and nine on an activity. */
+  const growNote = el => { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight + 2, el.closest('#finish') ? 132 : 220)}px`; fitFinish(); };
   /**
    * Size the finish card to the screen that is actually visible (which shrinks when the keyboard opens).
    * Everything except the poster keeps its size; the poster takes what is left, and steps aside
@@ -1649,7 +1666,7 @@
 
   /* ---------- Views ---------- */
   const GLYPH = {
-    route: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"/>',
+    route: ICON_ROUTE,
     watch: '<circle cx="12" cy="13" r="7"/><path d="M12 13V9M10 3h4"/>',
     pin: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.800-7 11-7 11z"/><path d="m4 4 16 16"/>',
     right: '<path d="m9 6 6 6-6 6"/>',
@@ -1681,7 +1698,7 @@
     }) + sportSeg() + `
       <div class="row loop-row">
         <label for="loopDist">Loop of</label>
-        <span class="loop-field"><input class="num-input" id="loopDist" type="number" inputmode="decimal" min="0.5" max="60" step="0.5" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
+        <span class="loop-field"><input class="num-input" id="loopDist" type="text" inputmode="decimal" enterkeyhint="go" autocomplete="off" maxlength="5" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
         <button class="btn btn-auto btn-small" data-act="suggestLoop" ${loopBusy ? 'disabled data-busy' : ''}>${loopBusy ? 'Finding…' : 'Suggest'}</button>
       </div>`;
     const d = lineLength(planLine()), ready = plan.legs.length > 0;
@@ -1694,7 +1711,7 @@
       <label class="row"><span>Follow ${state.sport === 'ride' ? 'roads and cycleways' : 'paths'}</span><input class="switch" type="checkbox" role="switch" data-change="snap" ${plan.snap ? 'checked' : ''}></label>
       ${plan.wps.length > 1 ? `<div class="row loop-row">
         <label for="fitDist">Resize to</label>
-        <span class="loop-field"><input class="num-input" id="fitDist" type="number" inputmode="decimal" min="0.5" max="100" step="0.5" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
+        <span class="loop-field"><input class="num-input" id="fitDist" type="text" inputmode="decimal" enterkeyhint="go" autocomplete="off" maxlength="5" data-change="fitDist" value="${state.fitDist ?? loopTarget()}"> <span class="muted">${unit().label}</span></span>
         <button class="btn btn-auto btn-small" data-act="resizePlan" ${fitBusy ? 'disabled data-busy' : ''}>${fitBusy ? 'Resizing…' : 'Resize'}</button>
       </div>` : ''}
       <div class="actions">
@@ -1881,6 +1898,7 @@
         ${toggle('Spoken turn cues', 'voice', state.voiceOn)}
         ${toggle('Checkpoint tokens', 'tokens', state.tokensOn)}
       </div>
+      <div class="settings"><div class="row"><span>How Waymark works</span><button class="btn btn-auto btn-small" data-act="showIntro">Show intro</button></div></div>
       ${update.status === 'ready' ? '' : aboutBlock()}
       <p class="foot">Map © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, drawn from <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> data served by <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
       <p class="foot">Runs, rides and routes are kept on this device only. Clearing this site’s data in your browser removes them, so export anything you want to keep.</p>`;
@@ -2034,6 +2052,7 @@
       if (was != null && was !== i) { void seg.offsetWidth; seg.classList.add('slide'); seg.style.setProperty('--i', i); }
       segAt[name] = i;
     });
+    for (const note of view.querySelectorAll('.note:not([hidden])')) growNote(note); // a saved note opens at its full height
     $('.tabs').style.setProperty('--tab-i', TAB_ORDER.indexOf(state.tab));
     const figure = $('.hero > span', view)?.textContent;
     if (state.tab === 'plan' && figure && lastFigure && figure !== lastFigure) $('.hero > span', view).classList.add('bump'); // the distance nudges when it changes
@@ -2045,11 +2064,16 @@
     const chips = $('#chips');
     chips.hidden = state.tab !== 'plan';
     for (const c of chips.querySelectorAll('[data-act="undo"], [data-act="outback"], [data-act="loop"]')) c.hidden = !plan.wps.length; // the ? stays
-    $('[data-act="undo"]', chips).disabled = !plan.undo.length;
-    $('[data-act="outback"]', chips).disabled = !plan.legs.length;
-    $('[data-act="loop"]', chips).disabled = plan.wps.length < 2 || planClosed();
+    // A tool that can't act right now stays tappable and says why, instead of going dead without a reason.
+    const few = 'Add at least two points first.', closed = planClosed() ? 'This route already ends where it starts.' : '';
+    const why = { undo: plan.undo.length ? '' : 'Nothing to undo yet.', outback: plan.legs.length ? closed : few, loop: plan.wps.length > 1 ? closed : few };
+    for (const [act, reason] of Object.entries(why)) {
+      const chip = $(`[data-act="${act}"]`, chips);
+      chip.disabled = false; chip.dataset.why = reason; chip.setAttribute('aria-disabled', !!reason);
+    }
     const another = $('[data-act="anotherLoop"]', chips);
     another.hidden = !plan.loop; another.disabled = loopBusy; another.textContent = loopBusy ? 'Finding…' : 'Another loop';
+    drawCoach();
     glideSheet(heightBefore);
   }
   /** Switch what the map shows to match the tab, then render the sheet. */
@@ -2077,9 +2101,11 @@
 
   /* ---------- Events ---------- */
   const actions = {
+    showIntro: () => openWelcome(),
+    endCoach() { state.coach = null; drawCoach(); },
     locate,
     undo: undoPlan, outback: outAndBack, clear: clearPlan, save: saveRoute,
-    loop: () => queuePoint(plan.wps[0]),
+    loop: () => { if (plan.wps.length > 1 && !planClosed()) queuePoint(plan.wps[0]); },
     runPlan() { state.follow = { name: 'your planned route', line: planLine(), distance: lineLength(planLine()), elev: plan.elev }; go('run'); },
     start: startRun, lock: lockScreen, pause: pauseRun, resume: resumeRun, finish: finishRun,
     unfollow() { state.follow = null; drawRun(); render(); },
@@ -2146,6 +2172,7 @@
   document.addEventListener('click', e => {
     if (Date.now() < clickGuard) return;
     const el = e.target.closest('button'); if (!el || el.disabled) return;
+    if (el.dataset.why) return toast(el.dataset.why);
     if (el.classList.contains('tab') || el.closest('.seg') || el.dataset.act === 'toggleUnits') navigator.vibrate?.(8); // a tick you can feel
     if (el.dataset.feel) { // effort: a tap fills the ramp to that bar; tapping the chosen bar again clears it
       const n = Number(el.dataset.feel), block = el.closest('.log');
@@ -2170,6 +2197,7 @@
   document.addEventListener('change', async e => {
     const what = e.target.dataset.change;
     if (e.target.matches('.switch')) navigator.vibrate?.(8);
+    if (what === 'fitDist') { const v = parseFloat(String(e.target.value).replace(',', '.')); if (v > 0) state.fitDist = v; }
     if (what === 'headingUp') { state.headingUp = e.target.checked; store.set('headingUp', state.headingUp); cameraKey = ''; layoutMap(); }
     if (what === 'voice') { state.voiceOn = e.target.checked; store.set('voice', state.voiceOn); if (state.voiceOn) speak('Voice cues on'); }
     if (what === 'tokens') { state.tokensOn = e.target.checked; store.set('tokens', state.tokensOn); drawRun(); }
@@ -2186,7 +2214,13 @@
     state.replay.t = e.target.value / 1000 * state.replay.total; state.replay.last = 0;
     paintReplay();
   });
+  // Distance fields: tapping in puts the cursor after the number, ready to edit or clear; Enter presses the button beside it.
+  document.addEventListener('focusin', e => {
+    const el = e.target;
+    if (el.matches?.('.num-input')) setTimeout(() => { try { el.setSelectionRange(el.value.length, el.value.length); } catch { /* not a text field */ } }, 0);
+  });
   document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.matches('.num-input')) { e.preventDefault(); e.target.blur(); e.target.closest('.row')?.querySelector('button')?.click(); }
     if (e.key === 'Enter' && e.target.matches('.name-input')) e.target.blur();
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('label[for="gpxFile"]')) { e.preventDefault(); gpxPicker.click(); } // the Import label, from a keyboard
   });
@@ -2234,6 +2268,93 @@
   }
   iosSplash();
 
+
+  /* ---------- First open: pick an activity, see the ways to make a route, see how a run goes ---------- */
+  const WAYS = [
+    ['draw', 'route', 'Draw it', 'Tap the map point by point. The route follows paths between your taps.', 'Draw my first route'],
+    ['loop', 'loop', 'Get a loop', 'Give a distance and get a loop that starts and ends where you are.', 'Find me a loop'],
+    ['gpx', 'file', 'Bring a GPX file', 'Use a route from another app or a watch.', 'Choose a file'],
+    ['free', 'go', 'Just go', 'Start with no route. It measures as you move, and you can keep it as a route.', 'Take me to Start'],
+  ];
+  const WAY_ICONS = {
+    route: ICON_ROUTE,
+    loop: '<path d="M17 3l3 3-3 3"/><path d="M4 12V9a3 3 0 0 1 3-3h13"/><path d="M7 21l-3-3 3-3"/><path d="M20 12v3a3 3 0 0 1-3 3H4"/>',
+    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6M9 15l3 3 3-3"/>',
+    go: '<path d="M6 4l14 8-14 8z"/>',
+  };
+  const wIcon = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${WAY_ICONS[k]}</svg>`;
+  let welcome = null; // { step, way } while the welcome is open
+  function openWelcome() { welcome = { step: 0, way: 'draw' }; $('#welcome').hidden = false; drawWelcome(); }
+  function drawWelcome(dir = 1) {
+    const el = $('#welcome'), verb = state.sport === 'ride' ? 'ride' : 'run';
+    const pick = (attr, value, on, inner, cls = 'w-pick') => `<button class="${cls}" ${attr}="${value}" aria-pressed="${on}">${inner}</button>`;
+    const steps = [
+      { title: 'What are you here to do?', body: 'You can switch any time.',
+        main: `<div class="w-two">${['run', 'ride'].map(k => pick('data-wsport', k, state.sport === k, `${sportIcon(k)}<span>${SPORTS[k].Noun}</span>`, 'w-pick w-big')).join('')}</div>
+          <div class="w-line"><span>Distances in</span><div class="w-units">${['km', 'mi'].map(u => pick('data-wunits', u, state.units === u, u === 'km' ? 'Kilometres' : 'Miles', 'w-unit')).join('')}</div></div>` },
+      { title: 'How do you want to make a route?', body: 'Pick one to start. The rest stay a tap away.',
+        main: `<div class="w-ways">${WAYS.map(([k, ic, name, what]) => pick('data-way', k, welcome.way === k, `${wIcon(ic)}<span><b>${name}</b><br>${what}</span>`)).join('')}</div>` },
+      { title: `How a ${verb} goes`, body: '',
+        main: `<ol class="w-flow">
+          <li><b>Follow it</b><span>Turn cues on screen and out loud, with the map turned the way you face.</span></li>
+          <li><b>Collect tokens</b><span>Gold tokens sit along the route, more of them where it gets hard.</span></li>
+          <li><b>Lock it</b><span>Lock the screen for your pocket. Hold to unlock.</span></li>
+          <li><b>Finish</b><span>Get a card to share, log how it felt, and race your earlier times on the same route.</span></li>
+        </ol>` },
+    ];
+    const st = steps[welcome.step], last = welcome.step === steps.length - 1;
+    el.innerHTML = `
+      <div class="w-card" style="--from:${dir * 28}px">
+        <div class="w-top"><span class="w-dots" role="img" aria-label="Step ${welcome.step + 1} of ${steps.length}">${steps.map((_, i) => `<i ${i === welcome.step ? 'class="on"' : ''}></i>`).join('')}</span>
+          <button class="link" data-w="skip">Skip</button></div>
+        <h2 class="w-title" id="wTitle">${st.title}</h2>
+        <div class="w-main">${st.body ? `<p class="muted">${st.body}</p>` : ''}${st.main}</div>
+        <div class="actions">
+          ${welcome.step ? '<button class="btn" data-w="back">Back</button>' : ''}
+          <button class="btn btn-primary" data-w="next">${last ? WAYS.find(w => w[0] === welcome.way)[4] : 'Continue'}</button>
+        </div>
+      </div>`;
+    if (!dir) el.firstElementChild.style.animation = 'none'; // a choice inside a step: no re-entry
+  }
+  function closeWelcome(way) {
+    const el = $('#welcome');
+    store.set('onboarded', 1); welcome = null;
+    el.classList.add('out'); setTimeout(() => { el.hidden = true; el.classList.remove('out'); el.innerHTML = ''; }, 320);
+    if (!way) return render();
+    state.coach = way === 'draw' || way === 'loop' ? way : null;
+    if (way === 'free') return go('run');
+    if (way === 'gpx') { gpxPicker.click(); state.seg = 'routes'; return go('history'); }
+    if (state.tab === 'plan') render(); else go('plan');
+    if (!state.me) locate();
+  }
+  $('#welcome').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || !welcome) return;
+    e.stopPropagation();
+    navigator.vibrate?.(8);
+    if (b.dataset.wsport) { state.sport = b.dataset.wsport; store.set('sport', state.sport); return drawWelcome(0); }
+    if (b.dataset.wunits) { state.units = b.dataset.wunits; store.set('units', state.units); return drawWelcome(0); }
+    if (b.dataset.way) { welcome.way = b.dataset.way; return drawWelcome(0); }
+    if (b.dataset.w === 'skip') return closeWelcome();
+    if (b.dataset.w === 'back') { welcome.step--; return drawWelcome(-1); }
+    if (welcome.step < 2) { welcome.step++; return drawWelcome(1); }
+    closeWelcome(welcome.way);
+  });
+  /** After the welcome: one line over the map that says what to do next, until the first route exists. */
+  function drawCoach() {
+    const el = $('#coach'); let text = '';
+    if (state.coach && state.tab === 'plan' && !state.planHelp) {
+      const n = plan.wps.length;
+      if (state.coach === 'loop') text = n ? 'Not the one? Try Another loop. Happy? Save it or run it.' : loopBusy ? '' : 'Set a distance below, then press Suggest.';
+      else text = n === 0 ? 'Tap the map where your route starts.'
+        : n === 1 ? 'Now tap where you want to go next.'
+        : planClosed() ? 'That’s a route. Save it, or press the run button.'
+        : n === 2 ? 'It follows the paths. Keep tapping, or drag a point to move it.'
+        : 'End it with Close loop or Out and back, then save it.';
+    } else if (state.coach && state.tab !== 'plan' && plan.wps.length > 1) state.coach = null; // they moved on with a route: done
+    el.hidden = !text;
+    if (text && $('#coachText').textContent !== text) { $('#coachText').textContent = text; el.classList.remove('in'); void el.offsetWidth; el.classList.add('in'); }
+  }
+
   /* ---------- Start ---------- */
   (async () => {
     try {
@@ -2245,6 +2366,9 @@
     schedulePlanElev();
     restoreRun();
     endLaunch();
+    // New here (nothing saved, nothing drawn): show the welcome once.
+    if (!store.get('onboarded') && !data.routes.length && !data.runs.length && !plan.wps.length && !state.run) openWelcome();
+    else store.set('onboarded', 1);
     checkForUpdate();
     // Show where you are straight away if this site already has permission; otherwise wait to be asked.
     try { if ((await navigator.permissions.query({ name: 'geolocation' })).state === 'granted') startGeo(); } catch { /* not supported */ }

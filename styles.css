@@ -1100,3 +1100,66 @@ body.heading-up #map { transition: none; }
 .me i::after { display: none; }          /* the plain wedge reads cleanly on the new map without a backing shape */
 .me i::before { top: -3px; border-width: 0 8px 13px; }
 @media (max-width: 899px) { body.running .sheet { height: min(50dvh, 328px); } }   /* the run panel hugs its content */
+
+/* Planner tools that can't act right now: quieter, still tappable (they explain themselves) */
+.chip[aria-disabled="true"] { color: var(--faint); }
+
+/* The note is a proper writing area: three lines tall to start, growing with what's in it */
+.log .note { min-height: 92px; max-height: none; padding: 14px 16px; line-height: 22px; overflow-y: auto; }
+.finish-card .log .note { min-height: 74px; }
+
+/* ---------- Welcome (first open) ---------- */
+.welcome { position: fixed; inset: 0; z-index: 2600; display: grid; place-items: end center; padding: 16px; padding-bottom: calc(16px + var(--safe-b)); overflow-y: auto;
+  background: rgba(0, 0, 0, .62); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); transition: opacity .3s; }
+.welcome[hidden] { display: none; }
+.welcome.out { opacity: 0; }
+.w-card { display: grid; gap: 14px; width: min(100%, 420px); min-width: 0; padding: 18px 20px 20px; border-radius: 28px; background: var(--canvas); color: var(--fg);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .35); animation: w-in .46s var(--glide) both; }
+@keyframes w-in { from { opacity: 0; translate: var(--from, 0) 0; } }
+.w-top { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+.w-dots { display: flex; gap: 6px; }
+.w-dots i { width: 8px; height: 8px; border-radius: 4px; background: var(--fill-pressed); }
+.w-dots i.on { width: 24px; background: var(--accent); }
+.w-title { margin: 0; font: italic 700 34px/34px "Barlow Condensed", var(--font); text-wrap: balance; }
+.w-pick, .w-unit { font: var(--t-control); color: var(--fg); background: var(--fill-card); border: 2px solid transparent; cursor: pointer; text-align: left; min-width: 0; }
+.w-pick { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 18px; }
+.welcome .w-pick svg { flex: none; width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.w-pick span { min-width: 0; font: var(--t-foot); color: var(--muted); overflow-wrap: anywhere; }
+.w-pick b { font: 600 17px/22px var(--font); color: var(--fg); }
+.w-pick[aria-pressed="true"], .w-unit[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--canvas)); }
+.w-pick[aria-pressed="true"] svg { color: var(--accent); }
+.w-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.w-big { flex-direction: column; align-items: flex-start; gap: 18px; padding: 16px; }
+.welcome .w-big svg { width: 40px; height: 40px; }
+.w-big span { font: italic 700 28px/28px "Barlow Condensed", var(--font); color: var(--fg); }
+.w-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.w-units { display: flex; gap: 8px; }
+.w-unit { padding: 9px 16px; border-radius: var(--r-capsule); }
+.w-ways { display: grid; gap: 8px; }
+.w-flow { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; counter-reset: w; }
+.w-flow li { display: grid; grid-template-columns: 32px 1fr; column-gap: 12px; counter-increment: w; }
+.w-flow li::before { content: counter(w); grid-row: span 2; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 16px; background: var(--token); color: var(--ink); font: italic 700 20px/1 "Barlow Condensed", var(--font); }
+.w-flow b { font: 600 17px/22px var(--font); }
+.w-flow span { font: var(--t-body); color: var(--muted); }
+.w-card .actions { margin-top: 4px; }
+@media (max-height: 640px) { .w-title { font-size: 28px; line-height: 28px; } .w-card { gap: 10px; } .w-big { gap: 10px; padding: 12px; } .w-pick { padding: 9px 12px; } .w-flow { gap: 8px; } }
+
+/* ---------- Coach line over the map, after the welcome ---------- */
+.coach { position: absolute; z-index: 1000; top: calc(58px + var(--safe-t)); left: 12px; max-width: calc(100% - 84px); display: flex; align-items: center; gap: 4px;
+  padding: 8px 6px 8px 14px; border-radius: 18px; background: var(--fg); color: var(--canvas); font: 500 16px/21px var(--font); box-shadow: var(--shadow-float); }
+.coach[hidden] { display: none; }
+.coach.in { animation: slide-down .42s var(--glide); }
+.coach button { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin: -8px -4px -8px 0; border: 0; background: none; color: inherit; cursor: pointer; }
+.coach svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; opacity: .7; }
+@media (prefers-reduced-motion: reduce) { .w-card, .coach.in { animation: none; } }
+
+/* The welcome always fits the screen: its middle scrolls, its buttons stay put */
+.welcome { overflow: hidden; }
+.w-card { display: flex; flex-direction: column; max-height: 100%; }
+.w-main { display: grid; gap: 14px; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 -20px; padding: 2px 20px; }
+.w-main > p { margin: -8px 0 0; }
+.w-card .actions { display: flex; gap: 10px; flex: none; margin-top: 4px; }
+.w-card .actions .btn { flex: 1 1 0; min-width: 0; width: auto; }
+.w-card .actions .btn:not(.btn-primary) { flex: 0 0 auto; padding-inline: 22px; }
+@media (max-height: 640px) { .w-main { gap: 10px; } .w-flow span, .w-flow b { font-size: 15px; line-height: 20px; } }
+.w-card { max-height: calc(100dvh - 32px - var(--safe-b)); }

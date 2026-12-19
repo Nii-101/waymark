@@ -57,6 +57,7 @@
     <button class="fab fab-compass" id="compass" data-act="headingUp" aria-pressed="true" aria-label="Turn the map to face the way I’m going">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m12 6 3 6-3 6-3-6z"/></svg>
     </button>
+    <div class="coach" id="coach" role="status" hidden><span id="coachText"></span><button data-act="endCoach" aria-label="Hide tips"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="cue" id="cue" hidden>
       <svg id="cueArrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5M5 12l7-7 7 7"/></svg>
       <span id="cueText"></span>
@@ -110,6 +111,8 @@
     <svg class="pocket-map" id="pMap" viewBox="0 0 200 200" role="img" aria-label="Route ahead" hidden></svg>
     <button class="pocket-unlock" id="unlock"><span>Hold to unlock</span></button>
   </div>
+
+  <div class="welcome" id="welcome" role="dialog" aria-modal="true" aria-labelledby="wTitle" hidden></div>
 
   <div class="finish" id="finish" role="dialog" aria-modal="true" aria-label="Run complete" hidden></div>
 

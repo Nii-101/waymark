@@ -43,6 +43,29 @@
     layout: { 'text-field': NAME, 'text-font': ['Noto Sans Regular'], 'text-max-width': 8, ...extra.layout },
   });
 
+  const STREET_FURNITURE = ['bus', 'bicycle_rental', 'bicycle_parking', 'drinking_water', 'toilets', 'information', 'atm', 'post', 'recycling', 'bench'];
+  const EVERYDAY = ['shop', 'grocery', 'clothing_store', 'bar', 'beer', 'fast_food', 'cafe', 'restaurant', 'bakery', 'alcohol_shop', 'laundry', 'hairdresser', 'ice_cream', 'butcher', 'bank', 'office', 'lodging', 'car', 'fuel', 'parking'];
+  /** Landmark dots and names in three bands, each letting in less important places as you zoom in. */
+  function landmarks(p, text) {
+    const notable = ['!', ['match', ['get', 'class'], [...EVERYDAY, ...STREET_FURNITURE], true, false]];
+    const band = (id, minzoom, maxzoom, filter, strong, source = 'map') => {
+      const base = { source, 'source-layer': 'poi', minzoom, ...(maxzoom ? { maxzoom } : {}), filter: ['all', ['has', 'name'], filter] };
+      // The dot is part of the label (a bullet on its own line), so a place never shows a dot without its name.
+      return [
+        { ...base, id: `landmark-${id}`, type: 'symbol',
+          layout: { 'text-field': ['format', '\u2022', { 'font-scale': 1.5 }, '\n', {}, NAME, {}], 'text-font': [strong ? 'Noto Sans Bold' : 'Noto Sans Regular'], 'text-size': strong ? 11.5 : 11, 'text-line-height': 1, 'text-anchor': 'top', 'text-offset': [0, -0.75], 'text-max-width': 7, 'text-padding': 4, 'symbol-sort-key': ['get', 'rank'] },
+          paint: text(strong ? p.label : p.labelSoft) },
+      ];
+    };
+    return [
+      // Below zoom 14 the map data carries stations and little else, so that is all this band can show.
+      ...band('far', 12, 14, ['all', notable, ['<=', ['get', 'rank'], 10]], true),
+      ...band('mid', 14, 15, ['all', notable, ['<=', ['get', 'rank'], 12]], true),
+      ...band('near', 15, 16, ['all', notable, ['<=', ['get', 'rank'], 30]], true),
+      ...band('close', 16, null, ['<=', ['get', 'rank'], 80], false),
+    ];
+  }
+
   /** The app's own drawings (routes, dots, your position), kept in the style so they survive a theme change. */
   function overlays(p, data) {
     const out = { sources: {}, layers: [] };
@@ -81,7 +104,7 @@
       version: 8,
       name: `Waymark ${dark ? 'dark' : 'light'}`,
       glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
-      sources: { map: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' }, ...over.sources },
+            sources: { map: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' }, ...over.sources },
       layers: [
         { id: 'land', type: 'background', paint: { 'background-color': p.land } },
         fill('sand', 'landcover', p.sand, { filter: classIn('sand') }),
@@ -112,8 +135,11 @@
         label('label-road', 'transportation_name', { minzoom: 13.5, filter: classIn('minor', 'service', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway'), layout: { 'symbol-placement': 'line', 'text-size': ['interpolate', ['linear'], ['zoom'], 13.5, 10.5, 18, 14], 'text-letter-spacing': 0.02 }, paint: text(p.labelRoad, 12) }),
         label('label-waterway', 'waterway', { minzoom: 13, filter: isLine, layout: { 'symbol-placement': 'line', 'text-size': 12, 'text-font': ['Noto Sans Italic'], 'text-letter-spacing': 0.15 }, paint: text(p.labelWater, 12) }),
         label('label-water', 'water_name', { minzoom: 9, layout: { 'text-size': ['interpolate', ['linear'], ['zoom'], 9, 11, 16, 14], 'text-font': ['Noto Sans Italic'], 'text-letter-spacing': 0.1, 'text-max-width': 6 }, paint: text(p.labelWater, 13) }),
-        label('label-park', 'park', { minzoom: 12, filter: ['==', ['geometry-type'], 'Point'], layout: { 'text-size': ['interpolate', ['linear'], ['zoom'], 12, 11, 17, 14], 'text-font': ['Noto Sans Italic'], 'text-max-width': 7 }, paint: text(p.labelPark, 13) }),
-        label('label-poi', 'poi', { minzoom: 16, filter: ['<=', ['get', 'rank'], 12], layout: { 'text-size': 11, 'text-max-width': 7, 'text-padding': 6 }, paint: text(p.labelSoft, 11) }),
+        label('label-park', 'park', { minzoom: 10.5, filter: ['==', ['geometry-type'], 'Point'], layout: { 'text-size': ['interpolate', ['linear'], ['zoom'], 12, 11, 17, 14], 'text-font': ['Noto Sans Italic'], 'text-max-width': 7 }, paint: text(p.labelPark, 13) }),
+        // Landmarks, the things you steer by. The most prominent appear first, as a dot with a name; everyday
+        // shops and cafes only join in once you are close enough to be looking for them.
+        ...landmarks(p, text),
+        label('label-peak', 'mountain_peak', { minzoom: 10.5, filter: ['<=', ['get', 'rank'], 2], layout: { 'text-field': ['case', ['has', 'ele'], ['concat', NAME, '\n', ['to-string', ['get', 'ele']], ' m'], NAME], 'text-size': 11.5, 'text-anchor': 'top', 'text-offset': [0, 0.5], 'text-max-width': 7 }, paint: text(p.label, 11) }),
         label('label-area', 'place', { minzoom: 11, maxzoom: 16.5, filter: classIn('suburb', 'neighbourhood', 'quarter', 'hamlet', 'isolated_dwelling'), layout: { 'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10.5, 15, 13], 'text-transform': 'uppercase', 'text-letter-spacing': 0.12, 'text-max-width': 7 }, paint: text(p.labelSoft, 12) }),
         label('label-village', 'place', { minzoom: 9, maxzoom: 15, filter: classIn('village'), layout: { 'text-size': ['interpolate', ['linear'], ['zoom'], 9, 11, 14, 15] }, paint: text(p.label, 13) }),
         label('label-town', 'place', { minzoom: 6, maxzoom: 14, filter: classIn('town'), layout: { 'text-size': ['interpolate', ['linear'], ['zoom'], 6, 11, 13, 17], 'text-font': ['Noto Sans Bold'] }, paint: text(p.label, 14) }),

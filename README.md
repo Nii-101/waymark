@@ -10,12 +10,14 @@ python3 -m http.server 5173
 
 Then open http://localhost:5173.
 
+
 ## Put it on your phone
 
 GPS and installing both need HTTPS, so host the folder on any static host (GitHub Pages, Netlify, Cloudflare Pages), open the address on your phone and choose **Add to Home Screen**.
 
 ## Features
 
+- **Welcome on first open**: pick run or ride and your units, choose how to make your first route (draw, loop, GPX, or just go), see how a run goes, then get one-line tips over the map until the first route exists. Settings → Show intro replays it.
 - **Plan:** tap to add points along real paths, drag points to move them, or ask for a loop of a given distance.
 - **Run:** distance, time, pace; a heading-up map with spoken turn cues and an off-route alert; pocket mode (black, touch-proof screen); a ghost of your best effort on a saved route; checkpoint tokens with streaks, points and levels.
 - **History:** elevation, splits and rests for each run; replay two efforts on the same route side by side; GPX import and export.

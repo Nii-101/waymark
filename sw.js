@@ -10,7 +10,11 @@ const PRECACHE = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(SHELL).then(c => c.addAll(PRECACHE)).then(() => self.skipWaiting()));
+  // The map's index (where the current tiles live) is asked for before this worker is in charge on a first
+  // visit, so fetch a copy now; without it a saved map can't draw offline. Best effort: never blocks install.
+  const index = 'https://tiles.openfreemap.org/planet';
+  const mapIndex = fetch(index).then(res => res.ok && caches.open(TILES).then(c => c.put(index, res))).catch(() => {});
+  e.waitUntil(Promise.all([caches.open(SHELL).then(c => c.addAll(PRECACHE)), mapIndex]).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
