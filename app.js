@@ -298,7 +298,7 @@
       while (d > 0 && acc + d >= next) {
         const f = (next - acc) / d, a = pts[i - 1], b = pts[i];
         L.marker([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], {
-          icon: L.divIcon({ className: 'mark', html: String(n), iconSize: [22, 22] }), interactive: false, keyboard: false,
+          icon: L.divIcon({ className: 'pin', html: `<span class="mark">${n}</span>`, iconSize: [22, 22] }), interactive: false, keyboard: false,
         }).addTo(group);
         n++; next += step;
       }
@@ -452,6 +452,9 @@
     $('#cueArrow').style.display = angle == null ? 'none' : '';
     if (angle != null) $('#cueArrow').style.rotate = `${Math.max(-150, Math.min(150, angle))}deg`;
     $('#pCue').textContent = text;
+    const toks = r?.tokens, nextTok = toks?.find(t => !t.got);
+    $('#pTok').textContent = !toks ? '' : nextTok && state.me
+      ? `${tokenCount(r)} tokens · next in ${cueDist(dist(nextTok.ll, [state.me.lat, state.me.lng]))}` : `${tokenCount(r)} tokens`;
     pocketMap();
   }
   /**
@@ -473,6 +476,8 @@
     el.innerHTML = `
       ${near.length > 1 ? `<polyline points="${near.join(' ')}" fill="none" stroke="#8E8E93" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>` : ''}
       ${tp ? `<circle cx="${tp[0].toFixed(1)}" cy="${tp[1].toFixed(1)}" r="9" fill="#000" stroke="#F5B301" stroke-width="3"/>` : ''}
+      ${(state.run.tokens || []).filter(t => !t.got).map(t => [t, place(t.ll)]).filter(([, q]) => Math.hypot(q[0] - 100, q[1] - 100) < 98)
+        .map(([t, q]) => `<circle cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="${t.kind === 'coin' || t.kind === 'finish' ? 6 : 8}" fill="#F5B301" stroke="#000" stroke-width="2"/>`).join('')}
       <path d="M100 148 109 170 100 165 91 170Z" fill="#fff"/>`;
   }
 
@@ -668,7 +673,7 @@
   function startRun() {
     state.run = { sport: state.sport, started: Date.now(), before: 0, resumedAt: Date.now(), paused: false, seg: 0, points: [], distance: 0, routeName: state.follow?.name || null,
       routeId: state.follow?.id || null, ghostId: bestOf(effortsOf(state.follow?.id, state.sport))?.id || null,
-      tokens: state.follow && state.tokensOn ? tokensAlong(state.follow.line) : null, streak: 0, bestStreak: 0, score: 0 };
+      tokens: state.follow && state.tokensOn ? tokensAlong() : null, streak: 0, bestStreak: 0, score: 0 };
     armSound(); speak(`${SPORTS[state.sport].Noun} started`); // also unlocks the voice on phones, which need a tap first
     beginRunUi();
     followMe = true;
@@ -746,7 +751,7 @@
       dot(g, state.follow.line[0], 'start');
     }
     if (state.run?.tokens) drawTokens(g, state.run.tokens);
-    else if (state.follow && state.tokensOn && !state.run) drawTokens(g, tokensAlong(state.follow.line));
+    else if (state.follow && state.tokensOn && !state.run) drawTokens(g, tokensAlong());
     if (state.run) segments(state.run.points).forEach(seg => {
       trackLines[seg[0][3]] = seg.length > 1 ? drawLine(g, seg) : [];
     });
@@ -882,22 +887,50 @@
   }
 
   /* ---------- Checkpoint tokens ---------- */
-  /** One token every 400 m along a line (1 km on a ride), and one at the finish. */
-  function tokensAlong(line, TOKEN_GAP = SPORTS[state.sport].tokenGap) {
-    const out = [];
-    let acc = 0, next = TOKEN_GAP;
-    for (let i = 1; i < line.length; i++) {
-      const a = line[i - 1], b = line[i], d = dist(a, b);
-      while (d > 0 && acc + d >= next) {
-        const f = (next - acc) / d;
-        out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
-        next += TOKEN_GAP;
-      }
-      acc += d;
+  /**
+   * Where the tokens go on a followed route. The number is the same as one every 400 m (1 km on a ride),
+   * about 2.5 per km, but they are not spread evenly: they sit where an effort usually gets hard, so there
+   * is always something just ahead to reach for.
+   *   - thinner over the easy first 40 %, thicker through 60–92 %, where most people fade;
+   *   - "summit" tokens at the top of each real climb (8 m or more), when the route's elevation is known;
+   *   - "push" tokens 60 m past each place you stopped on an earlier effort on this route.
+   * Summit and push tokens are worth double.
+   */
+  function tokensAlong(follow = state.follow, sport = state.sport) {
+    const g = buildGuide(follow.line), total = g.total, gap = SPORTS[sport].tokenGap;
+    const llAt = d => g.pts.reduce((best, p) => Math.abs(p.d - d) < Math.abs(best.d - d) ? p : best).ll;
+    const weight = t => t < 0.4 ? 0.7 : t < 0.6 ? 1 : t < 0.92 ? 1.5 : 0.8;
+    const count = Math.max(1, Math.round(total / gap)), steps = 400;
+    let sum = 0; const cum = [0];
+    for (let i = 0; i < steps; i++) { sum += weight((i + 0.5) / steps); cum.push(sum); }
+    const spots = [];
+    for (let k = 1; k < count; k++) {
+      const target = sum * k / count, i = cum.findIndex(c => c >= target);
+      spots.push({ d: total * i / steps, kind: 'coin' });
     }
-    if (out.length && acc - (next - TOKEN_GAP) < 150) out.pop(); // too close to the finish token
-    out.push([line.at(-1)[0], line.at(-1)[1]]);
-    return out.map(ll => ({ ll, got: false }));
+    // Pull the nearest ordinary token onto each special spot, or add one if none is close.
+    const special = (d, kind) => {
+      if (d < 120 || d > total - 80 || spots.some(s => s.kind !== 'coin' && Math.abs(s.d - d) < 120)) return;
+      const near = spots.filter(s => s.kind === 'coin').sort((a, b) => Math.abs(a.d - d) - Math.abs(b.d - d))[0];
+      if (near && Math.abs(near.d - d) < gap * 0.6) { near.d = d; near.kind = kind; } else spots.push({ d, kind });
+    };
+    const h = follow.elev?.profile;
+    if (h?.length > 4) {
+      let low = h[0];
+      for (let i = 1; i < h.length - 1; i++) {
+        low = Math.min(low, h[i]);
+        const crest = h[i] >= h[i - 1] && h[i] > h[i + 1] && h[i] - low >= 8 && h.slice(i + 1, i + 4).every(v => v <= h[i]);
+        if (crest) { special(total * i / (h.length - 1), 'summit'); low = h[i]; }
+      }
+    }
+    for (const run of effortsOf(follow.id, sport)) {
+      const e = effort(run);
+      e.rests.forEach(rest => special(at(e.tl, 'w', rest.w).d + 60, 'push'));
+    }
+    spots.sort((a, b) => a.d - b.d);
+    const kept = spots.filter((s, i) => s.kind !== 'coin' || !spots.some((o, j) => j !== i && o.kind !== 'coin' && Math.abs(o.d - s.d) < 80));
+    kept.push({ d: total, kind: 'finish' });
+    return kept.map(s => ({ ll: llAt(s.d), kind: s.kind, got: false }));
   }
   const tokenCount = r => r.tokens ? `${r.tokens.filter(t => t.got).length}/${r.tokens.length}` : '';
   let audio;
@@ -925,22 +958,23 @@
     if (!r.tokens) return;
     const first = r.tokens.findIndex(t => !t.got);
     if (first < 0) return;
-    let n = 0, points = 0, where = null;
+    let n = 0, points = 0, where = null, kind = 'coin';
     for (let i = first; i < Math.min(r.tokens.length, first + 3); i++) {
       if (r.tokens[i].got || dist(r.tokens[i].ll, p) > SPORTS[sportKey(r)].reach) continue;
       // a streak is tokens taken in a row; skipping one starts it again
       r.streak = r.tokens.slice(0, i).every(t => t.got) || r.tokens[i - 1]?.got ? (r.streak || 0) + 1 : 1;
       r.bestStreak = Math.max(r.bestStreak || 0, r.streak);
-      const gained = 10 * Math.min(r.streak, 5);
+      const bonus = r.tokens[i].kind === 'summit' || r.tokens[i].kind === 'push';
+      const gained = 10 * Math.min(r.streak, 5) * (bonus ? 2 : 1);
       r.score = (r.score || 0) + gained; points += gained;
-      r.tokens[i].got = true; where = r.tokens[i].ll; n++;
+      r.tokens[i].got = true; where = r.tokens[i].ll; kind = r.tokens[i].kind; n++;
     }
     if (!n) return;
     navigator.vibrate?.(n === 1 ? [50, 40, 90] : [50, 40, 50, 40, 120]);
     chime(r.streak); drawRun(); updateRunStats();
     burst(where, points);
     const all = r.tokens.every(t => t.got);
-    gamePop(`+${points}`, all ? 'All tokens!' : r.streak > 1 ? `Streak ×${r.streak}` : 'Checkpoint');
+    gamePop(`+${points}`, all ? 'All tokens!' : kind === 'summit' ? 'Summit! Double' : kind === 'push' ? 'Past your last stop! Double' : r.streak > 1 ? `Streak ×${r.streak}` : 'Checkpoint');
     const el = $('#rTok'); if (el) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
   }
   /** Sparks flying out of a token as it's collected. */
@@ -1087,10 +1121,15 @@
     }
   }
   const TOKEN_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5 2.1 4.400 4.800.6-3.500 3.300.9 4.700L12 15.700 7.700 18l.9-4.700L5.100 10l4.800-.6z"/></svg>';
+  const TOKEN_GLYPH = {
+    summit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 18.500 9.500 7l3.500 6 2-3 5.500 8.500z"/></svg>',   // a peak
+    push: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.500 3 6 13.500h5l-1 7.500 8-11h-5.500z"/></svg>',            // a bolt
+  };
   function drawTokens(group, tokens) {
     const next = tokens.findIndex(t => !t.got);
     tokens.forEach((t, i) => L.marker(t.ll, {
-      icon: L.divIcon({ className: `token ${t.got ? 'got' : ''} ${i === next ? 'next' : ''}`, html: t.got ? '' : TOKEN_STAR, iconSize: [26, 26] }),
+      // the marker itself only holds the position; the coin inside it is what grows, glows and turns
+      icon: L.divIcon({ className: 'pin', html: `<span class="token ${t.got ? 'got' : ''} ${i === next ? 'next' : ''} ${TOKEN_GLYPH[t.kind] ? 'bonus' : ''}">${t.got ? '' : TOKEN_GLYPH[t.kind] || TOKEN_STAR}</span>`, iconSize: [26, 26] }),
       interactive: false, keyboard: false, zIndexOffset: t.got ? -100 : 100,
     }).addTo(group));
   }
@@ -1199,7 +1238,7 @@
     [...r.runs.keys()].reverse().forEach(k => {       // the ghost goes underneath
       segments(r.runs[k].points).forEach(seg => drawLine(g, seg, k ? { under: true } : {}));
       r.efforts[k].rests.forEach(rest => L.marker(rest.ll, {
-        icon: L.divIcon({ className: `mark rest ${k ? 'rest-ghost' : ''}`, html: fmtDur(rest.dur / 1000), iconSize: [44, 22] }), interactive: false, keyboard: false,
+        icon: L.divIcon({ className: 'pin', html: `<span class="mark rest ${k ? 'rest-ghost' : ''}">${fmtDur(rest.dur / 1000)}</span>`, iconSize: [44, 22] }), interactive: false, keyboard: false,
       }).addTo(g));
     });
     r.runs.forEach((run, k) => {
@@ -1411,13 +1450,21 @@
       ${r ? '' : '<p class="foot center">Keep this screen open while you’re out. Browsers stop GPS when the phone locks.</p>'}`;
   }
 
-  /** Tokens add up across runs: every 20 is a level. */
+  /**
+   * Tokens add up across runs: every 20 is a level. Shown as a medal whose rim fills as you go, beside
+   * a trail of 20 markers, one per token, so progress is counted rather than estimated from a bar.
+   */
   function levelCard() {
     const total = data.runs.reduce((sum, x) => sum + (x.tokens?.got || 0), 0), level = 1 + Math.floor(total / 20), into = total % 20;
-    return `<div class="level">
-      <div class="head head-mid"><span class="title">Level ${level}</span><span class="value">${total} ${total === 1 ? 'token' : 'tokens'}</span></div>
-      <div class="bar" role="img" aria-label="${into} of 20 tokens towards level ${level + 1}"><i style="width:${into / 20 * 100}%"></i></div>
-      <p class="foot">${20 - into} more to reach level ${level + 1}. Collect tokens by running a saved route.</p></div>`;
+    const pips = [0, 5, 10, 15].map(g => `<span>${[0, 1, 2, 3, 4].map(j => `<i class="${g + j < into ? 'on' : ''}" style="--k:${g + j}"></i>`).join('')}</span>`).join(''); // in fives, like a tally
+    return `<div class="level" role="img" aria-label="Level ${level}. ${into} of 20 tokens towards level ${level + 1}.">
+      <div class="medal" style="--p:${into / 20}"><b>${level}</b></div>
+      <div class="level-body">
+        <div class="level-head"><span class="level-name">Level ${level}</span><span class="level-count"><b>${into}</b> / 20</span></div>
+        <div class="trail">${pips}</div>
+        <p class="foot">${total ? `${20 - into} ${20 - into === 1 ? 'token' : 'tokens'} to level ${level + 1}` : 'Follow a saved route to collect tokens'}</p>
+      </div>
+    </div>`;
   }
   function viewHistory() {
     if (state.replay) return viewReplay();
@@ -1434,14 +1481,17 @@
     const empty = runs
       ? stateView({ glyph: 'watch', title: 'Nothing tracked yet', body: 'Runs and rides you track are listed here.', action: { act: 'goRun', label: 'Start tracking' } })
       : stateView({ glyph: 'route', title: 'No routes yet', body: 'Routes you save are listed here.', action: { act: 'goPlan', label: 'Plan a route' } });
+    // The level and the switch stay put; only the list below them changes.
     return `
-      <div class="seg" role="group" aria-label="Show">
-        <button data-seg="runs" aria-pressed="${runs}">Activities</button>
-        <button data-seg="routes" aria-pressed="${!runs}">Routes</button>
+      ${levelCard()}
+      <div class="hist-bar">
+        <div class="seg" role="group" aria-label="Show">
+          <button data-seg="runs" aria-pressed="${runs}">Activities</button>
+          <button data-seg="routes" aria-pressed="${!runs}">Routes</button>
+        </div>
+        <button class="btn btn-auto" data-act="importGpx" aria-label="Import a GPX file">Import</button>
       </div>
-      ${items.length ? `<ul class="list">${rows}</ul>` : empty}
-      <div class="actions"><button class="btn" data-act="importGpx">Import GPX</button></div>
-      ${levelCard()}`;
+      <div class="hist-list">${items.length ? `<ul class="list">${rows}</ul>` : empty}</div>`;
   }
 
   function viewSettings() {
@@ -1568,7 +1618,6 @@
     if (shown.tab !== now.tab) return Math.sign(TAB_ORDER.indexOf(now.tab) - TAB_ORDER.indexOf(shown.tab));
     if (shown.replay !== now.replay) return now.replay ? 1 : -1;
     if (shown.detail !== now.detail) return now.detail ? 1 : -1;
-    if (shown.seg !== now.seg && now.tab === 'history') return now.seg === 'routes' ? 1 : -1;
     return 0;
   }
   function render() {
@@ -1577,7 +1626,7 @@
     $('#mini').textContent = miniText();
     const view = $('#view');
     const now = { tab: state.tab, seg: state.seg, detail: state.detail?.id || '', replay: !!state.replay };
-    const key = [now.tab, now.seg, now.detail, now.replay, state.tab === 'plan' ? !!plan.wps.length : '', state.tab === 'run' ? !!state.run : ''].join('|');
+    const key = [now.tab, now.detail, now.replay, state.tab === 'plan' ? !!plan.wps.length : '', state.tab === 'run' ? !!state.run : ''].join('|');
     const changed = key !== viewKey, dir = changed ? slideDirection(now) : null;
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     // The outgoing screen is kept as a still copy so it can slide away while the new one slides in.
@@ -1590,7 +1639,7 @@
     }
     view.innerHTML = { plan: viewPlan, run: viewRun, history: viewHistory, settings: viewSettings }[state.tab]();
     if (changed) {
-      viewKey = key; shown = now; segAt = {};
+      viewKey = key; segAt = {};
       view.scrollTop = 0;
       view.classList.add('enter'); setTimeout(() => view.classList.remove('enter'), 1000); // lets charts and bars play once
       if (ghost) {
@@ -1600,6 +1649,11 @@
         view.animate([{ transform: `translateX(${dir * 100}%)`, opacity: dir ? 1 : 0 }, { transform: 'translateX(0)', opacity: 1 }], { duration: SLIDE_MS, easing: EASE }); // no fill: it ends at rest
       }
     }
+    else if (shown && shown.seg !== now.seg && !calm) {
+      const list = $('.hist-list', view), from = now.seg === 'routes' ? 24 : -24; // the list eases in from the side its tab is on
+      list?.animate([{ opacity: 0, transform: `translateX(${from}px)` }, { opacity: 1, transform: 'translateX(0)' }], { duration: 320, easing: EASE });
+    }
+    shown = now;
     // Segmented controls: the dark thumb slides from the old choice to the new one.
     view.querySelectorAll('.seg').forEach(seg => {
       const buttons = [...seg.children], i = buttons.findIndex(b => b.getAttribute('aria-pressed') === 'true'), name = seg.getAttribute('aria-label'), was = segAt[name];
@@ -1653,7 +1707,7 @@
     locate,
     undo: undoPlan, outback: outAndBack, clear: clearPlan, save: saveRoute,
     loop: () => queuePoint(plan.wps[0]),
-    runPlan() { state.follow = { name: 'your planned route', line: planLine(), distance: lineLength(planLine()) }; go('run'); },
+    runPlan() { state.follow = { name: 'your planned route', line: planLine(), distance: lineLength(planLine()), elev: plan.elev }; go('run'); },
     start: startRun, lock: lockScreen, pause: pauseRun, resume: resumeRun, finish: finishRun,
     unfollow() { state.follow = null; drawRun(); render(); },
     headingUp() {
@@ -1687,7 +1741,7 @@
       if (r.playing) r.raf = requestAnimationFrame(replayTick); else paintReplay();
     },
     gpx: exportGpx, delete: deleteDetail,
-    runRoute() { const r = currentDetail(); state.sport = sportKey(r); store.set('sport', state.sport); state.follow = { id: r.id, name: r.name, line: r.legs.flat(), distance: r.distance }; go('run'); },
+    runRoute() { const r = currentDetail(); state.sport = sportKey(r); store.set('sport', state.sport); state.follow = { id: r.id, name: r.name, line: r.legs.flat(), distance: r.distance, elev: r.elev }; go('run'); },
     editRoute() {
       const r = currentDetail();
       plan.wps = r.wps.slice(); plan.legs = r.legs.slice(); plan.editId = r.id; plan.undo = [];

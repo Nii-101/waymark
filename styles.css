@@ -699,3 +699,68 @@ body.running .tab-pill { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* ==========================================================================
+   Consistent panel. On a phone the panel is one height on every screen, so
+   nothing shifts when its content changes: longer content scrolls inside it,
+   shorter content keeps its main button at the bottom. It only changes height
+   when you pull it down, or for the smaller panel used during a run.
+   ========================================================================== */
+@media (max-width: 899px) {
+  :root { --panel-h: min(60dvh, 480px); }
+  .sheet { height: var(--panel-h); max-height: none; }
+  body.running .sheet { height: min(48dvh, 372px); }
+  body.sheet-min .sheet { height: auto; }
+}
+.view { display: flex; flex-direction: column; }
+.view > * { flex: none; }
+.view > .actions:last-of-type { margin-top: auto; padding-top: 16px; }
+.view > .state:first-child { margin-top: auto; margin-bottom: auto; }
+.view > .hist-list { flex: 1 0 auto; display: flex; flex-direction: column; gap: 8px; }
+.hist-list .state { margin: auto 0; }
+.btn-wide { flex: none; width: 100%; margin-top: auto; }
+
+/* ---------- Level: a medal with a filling rim, and a trail of 20 token markers ---------- */
+.level { display: flex; align-items: center; gap: 16px; padding: 0; border: 0; }
+.medal {
+  position: relative; flex: none; width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center;
+  background: conic-gradient(var(--token) calc(var(--p) * 360deg), var(--fill-pressed) 0);
+}
+.medal::before { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: var(--canvas); }
+.medal::after { content: ""; position: absolute; inset: 9px; border-radius: 50%; background: radial-gradient(circle at 34% 28%, #FFF6C2 0 14%, var(--token) 46%, #C98A00 100%); box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .35), 0 0 0 1.5px var(--ink); }
+.medal b { position: relative; z-index: 1; font: italic 700 30px/1 var(--font-num); color: var(--ink); translate: -1px 0; }
+.level-body { flex: 1; min-width: 0; }
+.level-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.level-name { font: var(--t-title); }
+.level-count { font: var(--t-foot); color: var(--muted); white-space: nowrap; }
+.level-count b { font: italic 700 22px/1 var(--font-num); color: var(--fg); }
+.trail { display: grid; grid-template-columns: repeat(20, 1fr); gap: 3px; margin: 8px 0 6px; }
+.trail i { height: 14px; border-radius: 3px; background: var(--fill-pressed); box-shadow: inset 0 0 0 1px var(--field-border); }
+.trail i.on { background: linear-gradient(180deg, #FFD75E, var(--token) 55%, #C98A00); box-shadow: inset 0 0 0 1px #8A5E00; }
+.trail i:nth-child(5n):not(:last-child) { margin-right: 4px; }   /* grouped in fives, like a tally */
+#view.enter .trail i.on { animation: pip-in .4s var(--glide) both; animation-delay: calc(var(--k) * 28ms + 120ms); }
+@keyframes pip-in { from { opacity: 0; scale: 1 .2; } }
+.bar { display: none; }
+
+/* Bonus tokens (hill tops, and just past where you stopped before): larger, with a second ring */
+.token.bonus { scale: 1.25; box-shadow: 0 0 0 2px var(--ink), 0 0 0 5px #fff, 0 0 0 7px var(--ink), 0 6px 10px rgba(0, 0, 0, .35); }
+.token.bonus.next { scale: 1.45; }
+.token.bonus.got { scale: .42; box-shadow: 0 0 0 3px #fff; }
+.token svg { stroke: none; }
+.pocket-tok { margin-top: 6px; min-height: 18px; font: var(--t-foot); color: #F5B301; }
+
+/* History: the level, the switch and Import stay where they are; only the list scrolls */
+.hist-bar { display: flex; align-items: center; gap: 8px; }
+.hist-bar .seg { flex: 1; min-width: 0; }
+.hist-bar .seg button { padding: 0 8px; }
+.hist-bar .btn { min-height: 40px; padding: 0 16px; }
+.view:has(> .hist-list) { overflow: hidden; }
+.view > .hist-list { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: block; }
+.hist-list .state { padding-top: 24px; }
+.trail { display: flex; gap: 6px; }
+.trail span { flex: 1; display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; }
+.trail i:nth-child(5n):not(:last-child) { margin-right: 0; }
+
+/* Map pins: the pin is placed by the map and never transformed; its child carries any size or rotation. */
+.pin { display: block; }
+.pin > .mark, .pin > .token { display: grid; place-items: center; width: 100%; height: 100%; transform-origin: center; }
