@@ -897,31 +897,124 @@
     el.hidden = false; el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
     clearTimeout(popTimer); popTimer = setTimeout(() => { el.hidden = true; }, 1700);
   }
-  /** The end-of-run screen: figures, tokens dropping in, confetti, and a fanfare. */
-  function celebrate(run, newBest) {
-    const t = run.tokens, el = $('#finish'), calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const colours = ['#D63A12', '#F5B301', '#0A7AFF', '#1FA85A'];
-    const confetti = calm ? '' : Array.from({ length: 70 }, (_, i) =>
+  /* ---------- Run poster ----------
+     The finish screen is a poster drawn from the run itself: the route sits in rings that spread out
+     from it like contour lines, coloured from gold at the start to orange at the finish, above the
+     figures. It is a real image, so it can be shared or saved. */
+  const POSTER_W = 1080, POSTER_H = 1350;
+  /** The run's line, thinned to about 500 points and fitted into the poster's upper area. */
+  function posterPath(run) {
+    const pts = run.points, step = Math.max(1, Math.ceil(pts.length / 500));
+    const raw = pts.filter((_, i) => i % step === 0 || i === pts.length - 1);
+    const squash = Math.cos(rad(raw[0][0])), xs = raw.map(p => p[1] * squash), ys = raw.map(p => -p[0]);
+    const minX = Math.min(...xs), minY = Math.min(...ys), w = (Math.max(...xs) - minX) || 1e-9, h = (Math.max(...ys) - minY) || 1e-9;
+    const box = { x: 170, y: 250, w: 740, h: 500 }, k = Math.min(box.w / w, box.h / h);
+    const ox = box.x + (box.w - w * k) / 2, oy = box.y + (box.h - h * k) / 2;
+    return raw.map((p, i) => ({ x: ox + (xs[i] - minX) * k, y: oy + (ys[i] - minY) * k, seg: p[3] }));
+  }
+  function drawPoster(canvas, run, o, progress) {
+    const c = canvas.getContext('2d'), W = POSTER_W, H = POSTER_H, path = o.path;
+    const shown = Math.max(2, Math.round(path.length * progress));
+    const trace = n => { c.beginPath(); for (let i = 0; i < n; i++) { const p = path[i]; if (i && path[i - 1].seg === p.seg) c.lineTo(p.x, p.y); else c.moveTo(p.x, p.y); } };
+    c.lineJoin = c.lineCap = 'round';
+    c.fillStyle = '#0D0D0F'; c.fillRect(0, 0, W, H);
+
+    // Contour rings: each is the whole route stroked very wide in a line colour, then again a little
+    // narrower in a fill, which leaves a thin outline. Fills warm up towards the route.
+    const rings = 11;
+    for (let k = rings; k >= 1; k--) {
+      const t = 1 - k / rings, width = 26 + k * 46;
+      trace(path.length);
+      c.strokeStyle = `rgba(255, 138, 92, ${(0.10 + t * 0.34).toFixed(3)})`; c.lineWidth = width; c.stroke();
+      c.strokeStyle = `rgb(${Math.round(13 + t * 44)}, ${Math.round(13 + t * 13)}, ${Math.round(15 + t * 4)})`; c.lineWidth = width - 3; c.stroke();
+    }
+    // Fade the rings out towards the figures.
+    const fade = c.createLinearGradient(0, 760, 0, 1010);
+    fade.addColorStop(0, 'rgba(13, 13, 15, 0)'); fade.addColorStop(1, '#0D0D0F');
+    c.fillStyle = fade; c.fillRect(0, 760, W, H - 760);
+
+    // The route: a glow, then the line itself running from gold to orange.
+    trace(shown);
+    c.shadowColor = 'rgba(255, 90, 46, .9)'; c.shadowBlur = 44; c.strokeStyle = '#FF5A2E'; c.lineWidth = 15; c.stroke();
+    c.shadowBlur = 0;
+    for (let i = 1; i < shown; i++) {
+      if (path[i - 1].seg !== path[i].seg) continue;
+      const t = i / path.length;
+      c.strokeStyle = `rgb(255, ${Math.round(196 - t * 112)}, ${Math.round(20 + t * 30)})`; c.lineWidth = 15;
+      c.beginPath(); c.moveTo(path[i - 1].x, path[i - 1].y); c.lineTo(path[i].x, path[i].y); c.stroke();
+    }
+    const dot = (p, r, fill, ring) => { c.beginPath(); c.arc(p.x, p.y, r, 0, Math.PI * 2); c.fillStyle = fill; c.fill(); c.lineWidth = 7; c.strokeStyle = ring; c.stroke(); };
+    dot(path[0], 15, '#0D0D0F', '#FFFFFF');
+    c.shadowColor = '#FFFFFF'; c.shadowBlur = progress < 1 ? 40 : 18; dot(path[shown - 1], 17, '#FFFFFF', '#FF5A2E'); c.shadowBlur = 0;
+
+    // Words and figures
+    const text = (str, x, y, font, fill, align = 'left', spacing = '0px') => { c.font = font; c.fillStyle = fill; c.textAlign = align; c.letterSpacing = spacing; c.fillText(str, x, y); return c.measureText(str).width; };
+    const num = '"Barlow Condensed", "Barlow", sans-serif', txt = '"Barlow", sans-serif', pad = 84;
+    text('WAYMARK', pad, 122, `600 34px ${txt}`, '#FFFFFF', 'left', '10px');
+    text(fmtDay(run.started).toUpperCase(), W - pad, 122, `500 30px ${txt}`, '#A1A1A8', 'right', '4px');
+    if (o.newBest) {
+      c.font = `600 34px ${txt}`; c.letterSpacing = '4px';
+      const bw = c.measureText('NEW BEST').width + 56;
+      c.fillStyle = '#F5B301'; c.beginPath(); c.roundRect(pad, 790, bw, 62, 31); c.fill();
+      text('NEW BEST', pad + 28, 833, `600 34px ${txt}`, '#111113', 'left', '4px');
+    } else if (run.routeName) text(run.routeName.toUpperCase().slice(0, 28), pad, 833, `600 32px ${txt}`, '#A1A1A8', 'left', '4px');
+    if (run.tokens) text(`${run.tokens.got}/${run.tokens.of} TOKENS  ·  ${run.tokens.score || 0} PTS`, W - pad, 833, `600 32px ${txt}`, '#F5B301', 'right', '3px');
+    const dw = text(fmtDist(run.distance), pad - 8, 1140, `italic 700 300px ${num}`, '#FFFFFF');
+    text(unit().label.toUpperCase(), pad + dw + 22, 1140, `600 72px ${txt}`, '#FF7A50', 'left', '2px');
+    const third = run.elev ? ['CLIMB', fmtElev(run.elev.gain)] : effort(run).rests.length ? ['RESTED', fmtDur(effort(run).rested / 1000)] : ['RESTS', 'None'];
+    [['TIME', fmtDur(run.duration)], ['PACE', fmtPace(run.duration / run.distance)], third].forEach(([label, value], i) => {
+      const x = pad + i * 330;
+      text(value.replace(/ /g, ' '), x, 1252, `italic 600 82px ${num}`, '#FFFFFF');
+      text(label, x, 1298, `600 26px ${txt}`, '#A1A1A8', 'left', '5px');
+    });
+    c.letterSpacing = '0px';
+  }
+  let poster = null; // what the finish screen is showing: { run, o }
+  const posterFile = () => new Promise(res => $('#poster').toBlob(blob => res(new File([blob], 'waymark-run.png', { type: 'image/png' })), 'image/png'));
+  const canShareImage = () => { try { return !!navigator.canShare?.({ files: [new File([''], 'a.png', { type: 'image/png' })] }); } catch { return false; } };
+  /** The end-of-run screen. `quiet` opens it later from History, without the fanfare. */
+  async function celebrate(run, newBest, quiet) {
+    const el = $('#finish'), calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const colours = ['#D63A12', '#F5B301', '#FFFFFF', '#FF7A50'];
+    const confetti = calm || quiet ? '' : Array.from({ length: 70 }, (_, i) =>
       `<i style="--x:${(Math.random() * 100).toFixed(1)}vw;--r:${Math.round(Math.random() * 720 - 360)}deg;--d:${(Math.random() * 0.9).toFixed(2)}s;--t:${(2.2 + Math.random() * 1.6).toFixed(2)}s;background:${colours[i % 4]}"></i>`).join('');
-    const coins = t ? Array.from({ length: Math.min(t.of, 30) }, (_, i) =>
-      `<i class="coin ${i < Math.round(t.got / t.of * Math.min(t.of, 30)) ? '' : 'missed'}" style="animation-delay:${(0.45 + i * 0.07).toFixed(2)}s"></i>`).join('') : '';
+    const t = run.tokens;
+    const summary = `${newBest ? 'New best on this route. ' : ''}${distText(run.distance)} in ${fmtDur(run.duration)}, ${fmtPace(run.duration / run.distance)}${t ? `, ${t.got} of ${t.of} tokens` : ''}.`;
     el.innerHTML = `
-      <div class="confetti" aria-hidden="true">${confetti}</div>
       <div class="finish-card">
-        <p class="finish-kicker ${newBest ? 'gold' : ''}">${newBest ? 'New best on this route' : 'Run complete'}</p>
-        <p class="hero"><span>${fmtDist(run.distance)}</span> <span class="unit-plain">${unit().label}</span></p>
-        <dl class="pair">
-          <div><dd>${fmtDur(run.duration)}</dd><dt>Time</dt></div>
-          <div><dd>${fmtPace(run.duration / run.distance)}</dd><dt>Average pace</dt></div>
-        </dl>
-        ${t ? `<div class="coins" aria-hidden="true">${coins}</div>
-        <p class="finish-line">${t.got === t.of ? `All ${t.of} tokens` : `${t.got} of ${t.of} tokens`} · ${t.score} points${t.bestStreak > 1 ? ` · best streak ×${t.bestStreak}` : ''}</p>` : ''}
-        <button class="btn btn-primary" data-act="closeFinish">Done</button>
-      </div>`;
+        <canvas id="poster" width="${POSTER_W}" height="${POSTER_H}" role="img" aria-label="${esc(summary)}"></canvas>
+        <div class="actions">
+          <button class="btn" data-act="closeFinish">Done</button>
+          <button class="btn btn-primary" data-act="sharePoster">${canShareImage() ? 'Share' : 'Save image'}</button>
+        </div>
+      </div>
+      <div class="confetti" aria-hidden="true">${confetti}</div>`;
     el.hidden = false;
     $('.sheet').inert = $('.mapwrap').inert = true;
-    $('button', el).focus();
-    fanfare(); navigator.vibrate?.([80, 60, 80, 60, 240]);
+    $('.btn-primary', el).focus();
+    if (!quiet) { fanfare(); navigator.vibrate?.([80, 60, 80, 60, 240]); }
+    try { await Promise.all([document.fonts.load('italic 700 100px "Barlow Condensed"'), document.fonts.load('italic 600 80px "Barlow Condensed"'), document.fonts.load('600 30px Barlow')]); } catch { /* falls back to system fonts */ }
+    poster = { run, o: { path: posterPath(run), newBest } };
+    const canvas = $('#poster'), began = performance.now();
+    const frame = now => {
+      if (!canvas.isConnected) return;
+      const p = calm ? 1 : Math.min(1, (now - began) / 2000);
+      drawPoster(canvas, run, poster.o, 1 - (1 - p) ** 3); // the route draws itself, easing out
+      if (p < 1) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }
+  async function sharePoster() {
+    if (!poster) return;
+    drawPoster($('#poster'), poster.run, poster.o, 1);
+    const file = await posterFile(), run = poster.run;
+    if (canShareImage()) {
+      try { await navigator.share({ files: [file], title: 'My run', text: `${distText(run.distance)} in ${fmtDur(run.duration)}` }); } catch { /* closed without sharing */ }
+    } else {
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast('Image saved');
+    }
   }
   const TOKEN_STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5 2.1 4.400 4.800.6-3.500 3.300.9 4.700L12 15.700 7.700 18l.9-4.700L5.100 10l4.800-.6z"/></svg>';
   function drawTokens(group, tokens) {
@@ -1317,6 +1410,7 @@
         `<div class="row"><span class="muted">${i + 1}${NBSP}${unit().label}</span><span class="value">${fmtDur(s)}</span></div>`).join('')}</div>` : ''}
       <div class="actions">
         ${linked ? '' : '<button class="btn btn-primary" data-act="runToRoute">Save as route</button>'}
+        <button class="btn" data-act="shareRun">Share</button>
         <button class="btn" data-act="replayRun">Replay</button>
         <button class="btn" data-act="gpx">Export GPX</button>
       </div>
@@ -1401,7 +1495,9 @@
       showTab(); if (state.tab === 'plan' && plan.elev && $('#planElev')) $('#planElev').textContent = planElevText();
       toast(`Distances in ${state.units === 'mi' ? 'miles' : 'kilometres'}`);
     },
-    closeFinish() { $('#finish').hidden = true; $('#finish').innerHTML = ''; $('.sheet').inert = $('.mapwrap').inert = false; },
+    sharePoster,
+    shareRun() { const run = currentDetail(), runs = effortsOf(run.routeId); celebrate(run, runs.length > 1 && bestOf(runs) === run, true); },
+    closeFinish() { poster = null; $('#finish').hidden = true; $('#finish').innerHTML = ''; $('.sheet').inert = $('.mapwrap').inert = false; },
     suggestLoop: () => suggestLoop(false), anotherLoop: () => suggestLoop(true),
     importGpx: () => gpxPicker.click(),
     retryGeo() { state.geo = 'idle'; startGeo(); render(); },
