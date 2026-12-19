@@ -3,9 +3,23 @@
   'use strict';
 
   const ACCENT = '#D63A12', INK = '#111113', ME = '#0A7AFF';
-  const ROUTER = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot/';
+  const ROUTER = 'https://routing.openstreetmap.de/';
+  // What differs between running and cycling. Icons are 24-unit stroke drawings, used on screen and on the poster.
+  const SPORTS = {
+    run: {
+      noun: 'run', Noun: 'Run', start: 'Start run', follow: 'Run this route', profile: 'routed-foot/route/v1/foot/', gpx: 'running',
+      pace: true, usual: 360 / 1000, maxSpeed: 12, tokenGap: 400, reach: 25, soon: 90, now: 20,
+      icon: 'M13.200 4.500a1.800 1.800 0 1 0 3.600 0a1.800 1.800 0 1 0-3.600 0M12 8.500 9.500 14l4 2.500.5 5M9.500 14 8 18l-3.500.5M7.500 10.500l4.500-2 3 2.500 3.500.5',
+    },
+    ride: {
+      noun: 'ride', Noun: 'Ride', start: 'Start ride', follow: 'Ride this route', profile: 'routed-bike/route/v1/bike/', gpx: 'cycling',
+      pace: false, usual: 1 / 5.5, maxSpeed: 28, tokenGap: 1000, reach: 40, soon: 160, now: 35,
+      icon: 'M2.500 16.500a3.500 3.500 0 1 0 7 0a3.500 3.500 0 1 0-7 0M14.500 16.500a3.500 3.500 0 1 0 7 0a3.500 3.500 0 1 0-7 0M6 16.500l3.500-7h6l2.500 7M9.500 9.500l3.500 7h5M13.500 6.500h3l-1 3',
+    },
+  };
+  const sportKey = item => item?.sport === 'ride' ? 'ride' : 'run'; // records from before cycling are runs
+  const sportIcon = (key, cls = 'sport') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${SPORTS[key].icon}"/></svg>`;
   const ELEVATION = 'https://api.open-meteo.com/v1/elevation';
-  const DEFAULT_PACE = 360 / 1000; // seconds per metre (6:00 /km) until there are runs to average
 
   const $ = (s, r = document) => r.querySelector(s);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -49,6 +63,7 @@
   const draft = store.get('plan', null);
   const state = {
     tab: 'plan',
+    sport: store.get('sport', 'run'), // run | ride: what you're planning or about to track
     units: store.get('units', /^en-(US|GB|LR|MM)$/.test(navigator.language) ? 'mi' : 'km'),
     plan: { wps: draft?.wps || [], legs: draft?.legs || [], snap: draft?.snap ?? true, editId: draft?.editId || null, undo: [] },
     follow: null,   // { name, line, distance } — the route shown while running
@@ -107,14 +122,21 @@
   const fmtDay = t => dayFmt.format(t);
   const fmtTime = t => timeFmt.format(t);
 
-  function usualPace() {
-    const runs = data.runs.filter(r => r.distance > 500);
-    const d = runs.reduce((s, r) => s + r.distance, 0), t = runs.reduce((s, r) => s + r.duration, 0);
-    return d ? { pace: t / d, yours: true } : { pace: DEFAULT_PACE, yours: false };
+  /** Runners read pace (time per mile); riders read speed. Both come from seconds per metre. */
+  function fmtRate(secPerMetre, sport) {
+    if (SPORTS[sport].pace) return fmtPace(secPerMetre);
+    const v = (state.units === 'mi' ? 2.236936 : 3.6) / secPerMetre;
+    return Number.isFinite(v) && v > 0 && v < 200 ? `${v.toFixed(1)}${NBSP}${state.units === 'mi' ? 'mph' : 'km/h'}` : '—';
   }
-  function estimate(m) {
-    const { pace, yours } = usualPace();
-    return `About ${durWords(m * pace)} at ${yours ? 'your usual ' : ''}${fmtPace(pace)}`;
+  const rateLabel = sport => SPORTS[sport].pace ? 'Average pace' : 'Average speed';
+  function usualPace(sport) {
+    const runs = data.runs.filter(r => r.distance > 500 && sportKey(r) === sport);
+    const d = runs.reduce((s, r) => s + r.distance, 0), t = runs.reduce((s, r) => s + r.duration, 0);
+    return d ? { pace: t / d, yours: true } : { pace: SPORTS[sport].usual, yours: false };
+  }
+  function estimate(m, sport = state.sport) {
+    const { pace, yours } = usualPace(sport);
+    return `About ${durWords(m * pace)} at ${yours ? 'your usual ' : ''}${fmtRate(pace, sport)}`;
   }
 
   /* ---------- Elevation ---------- */
@@ -395,9 +417,10 @@
         } else {
           const gap = turn.d - g.prog, name = turnName(turn.ang);
           angle = turn.ang;
-          text = gap <= 20 ? name : `${name} in ${cueDist(gap)}`;
-          if (gap <= 20) sayOnce(g, `${turn.d}:now`, name, turn.ang < 0 ? [80, 60, 80] : [220]);   // two buzzes left, one long right
-          else if (gap <= 90 && gap > 35) sayOnce(g, `${turn.d}:soon`, `In ${cueDist(gap, true)}, ${name.toLowerCase()}`);
+          const sp = SPORTS[sportKey(r)]; // riders get their warnings earlier
+          text = gap <= sp.now ? name : `${name} in ${cueDist(gap)}`;
+          if (gap <= sp.now) sayOnce(g, `${turn.d}:now`, name, turn.ang < 0 ? [80, 60, 80] : [220]);   // two buzzes left, one long right
+          else if (gap <= sp.soon && gap > sp.now + 15) sayOnce(g, `${turn.d}:soon`, `In ${cueDist(gap, true)}, ${name.toLowerCase()}`);
         }
       }
     }
@@ -497,7 +520,7 @@
     if (state.tab === 'plan') render();
   }
   async function routeLeg(a, b) {
-    const res = await fetch(`${ROUTER}${a[1]},${a[0]};${b[1]},${b[0]}?overview=full&geometries=geojson`, { signal: AbortSignal.timeout(8000) });
+    const res = await fetch(`${ROUTER}${SPORTS[state.sport].profile}${a[1]},${a[0]};${b[1]},${b[0]}?overview=full&geometries=geojson`, { signal: AbortSignal.timeout(8000) });
     const json = await res.json();
     if (json.code !== 'Ok' || !json.routes?.length) throw new Error('No path found');
     return json.routes[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
@@ -582,7 +605,7 @@
     const old = plan.editId && data.routes.find(r => r.id === plan.editId);
     const route = {
       id: old?.id || uid(), created: old?.created || Date.now(),
-      name: old?.name || `${distText(d)} route`,
+      name: old?.name || `${distText(d)} route`, sport: state.sport,
       wps: plan.wps, legs: plan.legs, distance: d, elev: plan.elev || null,
     };
     await putItem('routes', route);
@@ -609,10 +632,10 @@
   });
 
   function startRun() {
-    state.run = { started: Date.now(), before: 0, resumedAt: Date.now(), paused: false, seg: 0, points: [], distance: 0, routeName: state.follow?.name || null,
-      routeId: state.follow?.id || null, ghostId: bestOf(effortsOf(state.follow?.id))?.id || null,
+    state.run = { sport: state.sport, started: Date.now(), before: 0, resumedAt: Date.now(), paused: false, seg: 0, points: [], distance: 0, routeName: state.follow?.name || null,
+      routeId: state.follow?.id || null, ghostId: bestOf(effortsOf(state.follow?.id, state.sport))?.id || null,
       tokens: state.follow && state.tokensOn ? tokensAlong(state.follow.line) : null, streak: 0, bestStreak: 0, score: 0 };
-    armSound(); speak('Run started'); // also unlocks the voice on phones, which need a tap first
+    armSound(); speak(`${SPORTS[state.sport].Noun} started`); // also unlocks the voice on phones, which need a tap first
     beginRunUi();
     followMe = true;
     if (state.me) map.setView([state.me.lat, state.me.lng], Math.max(map.getZoom(), 16));
@@ -645,7 +668,7 @@
     if (last && last[3] === r.seg) {
       const d = dist(last, p), dt = (p[2] - last[2]) / 1000;
       if (d < 4) return;                      // standing still, or GPS jitter
-      if (dt > 0 && d / dt > 12) return;      // faster than any runner: a bad fix
+      if (dt > 0 && d / dt > SPORTS[sportKey(r)].maxSpeed) return; // faster than anyone runs or rides: a bad fix
       r.distance += d;
     }
     r.points.push(p);
@@ -664,9 +687,9 @@
   }
   async function finishRun() {
     const r = state.run;
-    const record = { id: uid(), started: r.started, duration: elapsedMs(r) / 1000, distance: r.distance, points: r.points, routeName: r.routeName, routeId: r.routeId || null,
+    const record = { id: uid(), sport: sportKey(r), started: r.started, duration: elapsedMs(r) / 1000, distance: r.distance, points: r.points, routeName: r.routeName, routeId: r.routeId || null,
       tokens: r.tokens ? { got: r.tokens.filter(t => t.got).length, of: r.tokens.length, score: r.score || 0, bestStreak: r.bestStreak || 0 } : null };
-    const route = data.routes.find(x => x.id === r.routeId), before = bestOf(effortsOf(r.routeId));
+    const route = data.routes.find(x => x.id === r.routeId), before = bestOf(effortsOf(r.routeId, sportKey(r)));
     const newBest = !!(route && before && record.distance >= route.distance * 0.9 && record.duration < before.duration);
     state.run = null; state.follow = null; trackLines = []; guide = null;
     try { speechSynthesis.cancel(); } catch { /* no voice */ }
@@ -674,7 +697,7 @@
     document.body.classList.remove('running');
     if (record.points.length < 2) {
       drawRun(); render();
-      return toast('Run not saved. No GPS points were recorded.');
+      return toast(`${SPORTS[record.sport].Noun} not saved. No GPS points were recorded.`);
     }
     await putItem('runs', record);
     state.tab = 'history'; state.seg = 'runs'; state.detail = { kind: 'runs', id: record.id };
@@ -711,7 +734,7 @@
     const sec = elapsedMs(r) / 1000;
     $('#rDist').textContent = fmtDist(r.distance);
     $('#rTime').textContent = fmtDur(sec);
-    $('#rPace').textContent = r.distance > 20 ? fmtPace(sec / r.distance) : '—';
+    $('#rPace').textContent = r.distance > 20 ? fmtRate(sec / r.distance, sportKey(r)) : '—';
     $('#pDist').textContent = fmtDist(r.distance);
     $('#pUnit').textContent = unit().label;
     $('#pTime').textContent = fmtDur(sec);
@@ -764,11 +787,12 @@
     if (!saved?.started) return;
     state.follow = saved.follow || null;
     state.run = { ...saved, paused: true, resumedAt: Date.now() };
+    state.sport = sportKey(saved);
     delete state.run.follow;
     state.tab = 'run';
     beginRunUi(); showTab();
     fitTo(state.run.points);
-    toast('Run restored. Resume when you’re ready.');
+    toast(`${SPORTS[state.sport].Noun} restored. Resume when you’re ready.`);
   }
 
   /* ---------- Loop generator ---------- */
@@ -822,9 +846,8 @@
   }
 
   /* ---------- Checkpoint tokens ---------- */
-  const TOKEN_GAP = 400, TOKEN_REACH = 25; // metres
-  /** One token every 400 m along a line, and one at the finish. */
-  function tokensAlong(line) {
+  /** One token every 400 m along a line (1 km on a ride), and one at the finish. */
+  function tokensAlong(line, TOKEN_GAP = SPORTS[state.sport].tokenGap) {
     const out = [];
     let acc = 0, next = TOKEN_GAP;
     for (let i = 1; i < line.length; i++) {
@@ -868,7 +891,7 @@
     if (first < 0) return;
     let n = 0, points = 0, where = null;
     for (let i = first; i < Math.min(r.tokens.length, first + 3); i++) {
-      if (r.tokens[i].got || dist(r.tokens[i].ll, p) > TOKEN_REACH) continue;
+      if (r.tokens[i].got || dist(r.tokens[i].ll, p) > SPORTS[sportKey(r)].reach) continue;
       // a streak is tokens taken in a row; skipping one starts it again
       r.streak = r.tokens.slice(0, i).every(t => t.got) || r.tokens[i - 1]?.got ? (r.streak || 0) + 1 : 1;
       r.bestStreak = Math.max(r.bestStreak || 0, r.streak);
@@ -950,18 +973,29 @@
     // Words and figures
     const text = (str, x, y, font, fill, align = 'left', spacing = '0px') => { c.font = font; c.fillStyle = fill; c.textAlign = align; c.letterSpacing = spacing; c.fillText(str, x, y); return c.measureText(str).width; };
     const num = '"Barlow Condensed", "Barlow", sans-serif', txt = '"Barlow", sans-serif', pad = 84;
-    text('WAYMARK', pad, 122, `600 34px ${txt}`, '#FFFFFF', 'left', '10px');
+    const sport = sportKey(run);
+    c.save(); c.translate(pad - 4, 76); c.scale(2.6, 2.6);   // the run or ride symbol, in a ring, ahead of the name
+    c.beginPath(); c.arc(12, 12, 15, 0, Math.PI * 2); c.strokeStyle = '#FF7A50'; c.lineWidth = 1.2; c.stroke();
+    c.strokeStyle = '#FFFFFF'; c.lineWidth = 1.7; c.stroke(new Path2D(SPORTS[sport].icon));
+    c.restore();
+    text('WAYMARK', pad + 96, 122, `600 34px ${txt}`, '#FFFFFF', 'left', '10px');
     text(fmtDay(run.started).toUpperCase(), W - pad, 122, `500 30px ${txt}`, '#A1A1A8', 'right', '4px');
-    if (run.routeName) text(run.routeName.replace(/\u00A0/g, ' ').toUpperCase().slice(0, 26), pad, 833, `600 32px ${txt}`, '#A1A1A8', 'left', '4px');
+    // One line: tokens on the right, then the activity and route name on the left, shortened to whatever room is left.
+    const tokensWidth = run.tokens ? text(`${run.tokens.got}/${run.tokens.of} TOKENS  ·  ${run.tokens.score || 0} PTS`, W - pad, 833, `600 32px ${txt}`, '#F5B301', 'right', '3px') : 0;
+    const named = run.routeName && run.routeName !== 'your planned route' ? `  ·  ${run.routeName.replace(/\u00A0/g, ' ')}` : '';
+    let label = `${SPORTS[sport].noun}${named}`.toUpperCase();
+    c.font = `600 32px ${txt}`; c.letterSpacing = '4px';
+    const room = W - pad * 2 - tokensWidth - (tokensWidth ? 48 : 0);
+    while (label.length > 4 && c.measureText(label).width > room) label = `${label.slice(0, -2).trimEnd()}…`;
+    text(label, pad, 833, `600 32px ${txt}`, '#A1A1A8', 'left', '4px');
     if (o.newBest) { // a gold band along the bottom edge, like a medal ribbon
       c.fillStyle = '#F5B301'; c.fillRect(0, 1278, W, H - 1278);
       text('NEW BEST ON THIS ROUTE', W / 2, 1326, `600 32px ${txt}`, '#111113', 'center', '7px');
     }
-    if (run.tokens) text(`${run.tokens.got}/${run.tokens.of} TOKENS  ·  ${run.tokens.score || 0} PTS`, W - pad, 833, `600 32px ${txt}`, '#F5B301', 'right', '3px');
     const dw = text(fmtDist(run.distance), pad - 8, 1086, `italic 700 290px ${num}`, '#FFFFFF');
     text(unit().label.toUpperCase(), pad + dw + 22, 1086, `600 72px ${txt}`, '#FF7A50', 'left', '2px');
     const third = run.elev ? ['CLIMB', fmtElev(run.elev.gain)] : effort(run).rests.length ? ['RESTED', fmtDur(effort(run).rested / 1000)] : ['RESTS', 'None'];
-    [['TIME', fmtDur(run.duration)], ['PACE', fmtPace(run.duration / run.distance)], third].forEach(([label, value], i) => {
+    [['TIME', fmtDur(run.duration)], [SPORTS[sport].pace ? 'PACE' : 'SPEED', fmtRate(run.duration / run.distance, sport)], third].forEach(([label, value], i) => {
       const x = pad + i * 330;
       text(value.replace(/ /g, ' '), x, 1190, `italic 600 82px ${num}`, '#FFFFFF');
       text(label, x, 1234, `600 26px ${txt}`, '#A1A1A8', 'left', '5px');
@@ -978,7 +1012,7 @@
     const confetti = calm || quiet ? '' : Array.from({ length: 70 }, (_, i) =>
       `<i style="--x:${(Math.random() * 100).toFixed(1)}vw;--r:${Math.round(Math.random() * 720 - 360)}deg;--d:${(Math.random() * 0.9).toFixed(2)}s;--t:${(2.2 + Math.random() * 1.6).toFixed(2)}s;background:${colours[i % 4]}"></i>`).join('');
     const t = run.tokens;
-    const summary = `${newBest ? 'New best on this route. ' : ''}${distText(run.distance)} in ${fmtDur(run.duration)}, ${fmtPace(run.duration / run.distance)}${t ? `, ${t.got} of ${t.of} tokens` : ''}.`;
+    const summary = `${newBest ? 'New best on this route. ' : ''}${SPORTS[sportKey(run)].Noun}: ${distText(run.distance)} in ${fmtDur(run.duration)}, ${fmtRate(run.duration / run.distance, sportKey(run))}${t ? `, ${t.got} of ${t.of} tokens` : ''}.`;
     el.innerHTML = `
       <div class="finish-card">
         <canvas id="poster" width="${POSTER_W}" height="${POSTER_H}" role="img" aria-label="${esc(summary)}"></canvas>
@@ -1008,7 +1042,7 @@
     drawPoster($('#poster'), poster.run, poster.o, 1);
     const file = await posterFile(), run = poster.run;
     if (canShareImage()) {
-      try { await navigator.share({ files: [file], title: 'My run', text: `${distText(run.distance)} in ${fmtDur(run.duration)}` }); } catch { /* closed without sharing */ }
+      try { await navigator.share({ files: [file], title: `My ${SPORTS[sportKey(run)].noun}`, text: `${distText(run.distance)} in ${fmtDur(run.duration)}` }); } catch { /* closed without sharing */ }
     } else {
       const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
       a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -1029,19 +1063,20 @@
     const doc = new DOMParser().parseFromString(text, 'application/xml');
     if (doc.querySelector('parsererror')) throw new Error('Not XML');
     const name = doc.querySelector('trk > name, rte > name, metadata > name')?.textContent.trim() || '';
+    const type = (doc.querySelector('trk > type, rte > type')?.textContent || '').toLowerCase();
     let groups = [...doc.querySelectorAll('trkseg')].map(seg => [...seg.querySelectorAll('trkpt')]);
     if (!groups.flat().length) groups = [...doc.querySelectorAll('rte')].map(rte => [...rte.querySelectorAll('rtept')]);
     const segs = groups.map(group => group.map(pt => ({
       lat: parseFloat(pt.getAttribute('lat')), lng: parseFloat(pt.getAttribute('lon')),
       t: Date.parse(pt.querySelector('time')?.textContent || ''), ele: parseFloat(pt.querySelector('ele')?.textContent),
     })).filter(p => Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180)).filter(seg => seg.length);
-    return { name, segs };
+    return { name, segs, ride: /cycl|bik|ride/.test(type) };
   }
   /** A file with timestamps becomes a run; one without becomes a route. */
   async function importGpx(file) {
     try {
       if (file.size > 30e6) throw new Error('Too large');
-      const { name, segs } = parseGpx(await file.text()), all = segs.flat();
+      const { name, segs, ride } = parseGpx(await file.text()), all = segs.flat();
       if (all.length < 2) throw new Error('No points');
       const title = (name || file.name.replace(/\.gpx$/i, '')).slice(0, 60);
       const timed = all.every(p => Number.isFinite(p.t)) && all.at(-1).t > all[0].t;
@@ -1052,13 +1087,14 @@
           if (i) distance += dist([seg[i - 1].lat, seg[i - 1].lng], [p.lat, p.lng]);
           points.push([p.lat, p.lng, p.t, si, p.t - t0, Number.isFinite(p.ele) ? p.ele : null]);
         }));
-        const run = { id: uid(), started: t0, duration: (all.at(-1).t - t0) / 1000, distance, points, routeName: null, routeId: null, imported: title };
+        const secs = (all.at(-1).t - t0) / 1000;
+        const run = { id: uid(), sport: ride || distance / secs > 5 ? 'ride' : 'run', started: t0, duration: secs, distance, points, routeName: null, routeId: null, imported: title };
         await putItem('runs', run);
         stopReplay(); state.tab = 'history'; state.seg = 'runs'; state.detail = { kind: 'runs', id: run.id };
-        showTab(); toast('Run imported');
+        showTab(); toast(`${SPORTS[run.sport].Noun} imported`);
       } else {
         const line = all.map(p => [p.lat, p.lng]);
-        const route = { id: uid(), created: Date.now(), name: title || 'Imported route', wps: [line[0], line.at(-1)], legs: [line], distance: lineLength(line), elev: null };
+        const route = { id: uid(), sport: ride ? 'ride' : 'run', created: Date.now(), name: title || 'Imported route', wps: [line[0], line.at(-1)], legs: [line], distance: lineLength(line), elev: null };
         await putItem('routes', route);
         stopReplay(); state.tab = 'history'; state.seg = 'routes'; state.detail = { kind: 'routes', id: route.id };
         showTab(); toast('Route imported');
@@ -1104,7 +1140,7 @@
     return out;
   }
   const restText = e => e.rests.length ? `Rested ${fmtDur(e.rested / 1000)} in ${e.rests.length} ${e.rests.length === 1 ? 'stop' : 'stops'}` : 'No rests';
-  const effortsOf = routeId => routeId ? data.runs.filter(r => r.routeId === routeId) : [];
+  const effortsOf = (routeId, sport) => routeId ? data.runs.filter(r => r.routeId === routeId && (!sport || sportKey(r) === sport)) : [];
   const bestOf = runs => runs.reduce((best, r) => !best || r.duration < best.duration ? r : best, null);
 
   /* Replay: one run, or two on the same route, played back on the clock so rests show as the dot standing still. */
@@ -1201,7 +1237,7 @@
     await db.del(kind, item.id);
     data[kind] = data[kind].filter(x => x.id !== item.id);
     state.detail = null; showTab();
-    toast(kind === 'runs' ? 'Run deleted' : 'Route deleted', { label: 'Undo', fn: async () => { await putItem(kind, item); render(); } });
+    toast(kind === 'runs' ? `${SPORTS[sportKey(item)].Noun} deleted` : 'Route deleted', { label: 'Undo', fn: async () => { await putItem(kind, item); render(); } });
   }
   function drawDetail() {
     const g = layers.history; g.clearLayers();
@@ -1235,11 +1271,11 @@
   }
   function exportGpx() {
     const item = currentDetail(), isRun = state.detail.kind === 'runs';
-    const name = isRun ? `Run ${fmtDay(item.started)}` : item.name;
+    const name = isRun ? `${SPORTS[sportKey(item)].Noun} ${fmtDay(item.started)}` : item.name;
     const segs = isRun ? segments(item.points) : [item.legs.flat()];
     const body = segs.map(seg => '<trkseg>' + seg.map(p =>
       `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${isRun ? `<time>${new Date(p[2]).toISOString()}</time>` : ''}</trkpt>`).join('') + '</trkseg>').join('');
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Waymark" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><type>running</type>${body}</trk></gpx>`;
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Waymark" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><type>${SPORTS[sportKey(item)].gpx}</type>${body}</trk></gpx>`;
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([xml], { type: 'application/gpx+xml' }));
     a.download = `${name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'waymark'}.gpx`;
@@ -1261,12 +1297,17 @@
     ${action ? `<button class="btn btn-auto" data-act="${action.act}">${action.label}</button>` : ''}</div>`;
   const hero = (m, id = '') => `<p class="hero"><span ${id && `id="${id}"`}>${fmtDist(m)}</span> <button class="unit" data-act="toggleUnits" aria-label="Distances in ${state.units === 'mi' ? 'miles' : 'kilometres'}. Switch to ${state.units === 'mi' ? 'kilometres' : 'miles'}">${unit().label}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 9 4-4 4 4M8 15l4 4 4-4"/></svg></button></p>`;
 
+  /** Run or ride: decides which paths routes follow, pace or speed, and how tokens and turn warnings are spaced. */
+  const sportSeg = () => `
+    <div class="seg seg-sport" role="group" aria-label="Activity">
+      ${['run', 'ride'].map(k => `<button data-sport="${k}" aria-pressed="${state.sport === k}">${sportIcon(k)}${SPORTS[k].Noun}</button>`).join('')}
+    </div>`;
   function viewPlan() {
     if (!plan.wps.length) return stateView({
       glyph: 'route', title: 'Plan a route',
       body: 'Tap the map to add points; the route follows paths between them. Drag a point to move it.',
       action: state.me ? null : { act: 'locate', label: 'Go to my location' },
-    }) + `
+    }) + sportSeg() + `
       <div class="row loop-row">
         <label for="loopDist">Loop of</label>
         <span class="loop-field"><input class="num-input" id="loopDist" type="number" inputmode="decimal" min="0.5" max="60" step="0.5" value="${loopTarget()}"> <span class="muted">${unit().label}</span></span>
@@ -1278,9 +1319,10 @@
         <div>${hero(d)}<p class="muted">${ready ? estimate(d) : 'Tap the map to add the next point.'}</p>${ready ? `<p class="muted" id="planElev">${planElevText()}</p>` : ''}</div>
         <button class="link" data-act="clear">Clear</button>
       </div>
-      <label class="row"><span>Follow paths</span><input class="switch" type="checkbox" role="switch" data-change="snap" ${plan.snap ? 'checked' : ''}></label>
+      ${sportSeg()}
+      <label class="row"><span>Follow ${state.sport === 'ride' ? 'roads and cycleways' : 'paths'}</span><input class="switch" type="checkbox" role="switch" data-change="snap" ${plan.snap ? 'checked' : ''}></label>
       <div class="actions">
-        <button class="btn" data-act="runPlan" ${ready ? '' : 'disabled'}>Run this route</button>
+        <button class="btn" data-act="runPlan" ${ready ? '' : 'disabled'}>${SPORTS[state.sport].follow}</button>
         <button class="btn btn-primary" data-act="save" ${ready ? '' : 'disabled'}>Save route</button>
       </div>`;
   }
@@ -1299,18 +1341,20 @@
     const following = state.follow ? `
       <div class="following"><p class="muted">Following ${esc(state.follow.name)}, ${distText(state.follow.distance)}</p>
       ${r ? '' : '<button class="link" data-act="unfollow">Remove</button>'}</div>` : '';
-    const best = !r && bestOf(effortsOf(state.follow?.id));
+    const best = !r && bestOf(effortsOf(state.follow?.id, state.sport));
     const ghostLine = r?.ghostId ? `<p class="foot center" id="ghostLine">${ghostText(r, sec * 1000)}</p>`
       : best ? `<p class="foot center">You’ll race your best here, ${fmtDur(best.duration)}.</p>` : '';
-    const buttons = !r ? '<button class="btn btn-primary" data-act="start">Start run</button>'
+    const sport = r ? sportKey(r) : state.sport;
+    const buttons = !r ? `<button class="btn btn-primary" data-act="start">${SPORTS[sport].start}</button>`
       : r.paused ? '<button class="btn" data-act="finish">Finish</button><button class="btn btn-primary" data-act="resume">Resume</button>'
       : '<button class="btn" data-act="lock">Lock screen</button><button class="btn btn-primary" data-act="pause">Pause</button>';
     return `
+      ${r ? '' : sportSeg()}
       <div class="stats">
         ${hero(r ? r.distance : 0, 'rDist')}
         <dl class="pair">
           <div><dd id="rTime">${fmtDur(sec)}</dd><dt>${r?.paused ? 'Paused' : 'Time'}</dt></div>
-          <div><dd id="rPace">${r && r.distance > 20 ? fmtPace(sec / r.distance) : '—'}</dd><dt>Average pace</dt></div>
+          <div><dd id="rPace">${r && r.distance > 20 ? fmtRate(sec / r.distance, sport) : '—'}</dd><dt>${rateLabel(sport)}</dt></div>
           ${r?.tokens ? `<div><dd id="rTok">${tokenCount(r)}</dd><dt>Tokens</dt></div>` : ''}
         </dl>
       </div>
@@ -1320,7 +1364,7 @@
       ${ghostLine}
       <div class="actions">${buttons}</div>
       <p class="foot center" id="gpsLine">${gpsText()}</p>
-      ${r ? '' : '<p class="foot center">Keep this screen open while you run. Browsers stop GPS when the phone locks.</p>'}`;
+      ${r ? '' : '<p class="foot center">Keep this screen open while you’re out. Browsers stop GPS when the phone locks.</p>'}`;
   }
 
   /** Tokens add up across runs: every 20 is a level. */
@@ -1337,18 +1381,18 @@
     state.detail = null;
     const runs = state.seg === 'runs', items = data[state.seg];
     const rows = items.map(x => runs ? `
-      <li><button class="item" data-open="${x.id}">
-        <span class="lead"><span class="name">${fmtDay(x.started)}</span><br><span class="foot">${fmtTime(x.started)} · ${fmtDur(x.duration)} · ${fmtPace(x.duration / x.distance)}</span></span>
+      <li><button class="item" data-open="${x.id}" aria-label="${SPORTS[sportKey(x)].Noun}, ${fmtDay(x.started)}, ${distText(x.distance)}">${sportIcon(sportKey(x))}
+        <span class="lead"><span class="name">${fmtDay(x.started)}</span><br><span class="foot">${fmtTime(x.started)} · ${fmtDur(x.duration)} · ${fmtRate(x.duration / x.distance, sportKey(x))}</span></span>
         <span class="value">${distText(x.distance)}</span>${svg('right')}</button></li>` : `
-      <li><button class="item" data-open="${x.id}">
+      <li><button class="item" data-open="${x.id}">${sportIcon(sportKey(x))}
         <span class="lead"><span class="name">${esc(x.name)}</span><br><span class="foot">Saved ${fmtDay(x.created)}</span></span>
         <span class="value">${distText(x.distance)}</span>${svg('right')}</button></li>`).join('');
     const empty = runs
-      ? stateView({ glyph: 'watch', title: 'No runs yet', body: 'Runs you track are listed here.', action: { act: 'goRun', label: 'Start a run' } })
+      ? stateView({ glyph: 'watch', title: 'Nothing tracked yet', body: 'Runs and rides you track are listed here.', action: { act: 'goRun', label: 'Start tracking' } })
       : stateView({ glyph: 'route', title: 'No routes yet', body: 'Routes you save are listed here.', action: { act: 'goPlan', label: 'Plan a route' } });
     return `
       <div class="seg" role="group" aria-label="Show">
-        <button data-seg="runs" aria-pressed="${runs}">Runs</button>
+        <button data-seg="runs" aria-pressed="${runs}">Activities</button>
         <button data-seg="routes" aria-pressed="${!runs}">Routes</button>
       </div>
       ${items.length ? `<ul class="list">${rows}</ul>` : empty}
@@ -1375,16 +1419,16 @@
         <div>
           <div class="head head-mid"><h3 class="title">Efforts</h3><button class="btn btn-auto btn-small" data-act="replayRoute">Replay</button></div>
           <ul class="list">${runs.map(x => `
-            <li><button class="item" data-open-run="${x.id}">
+            <li><button class="item" data-open-run="${x.id}">${sportIcon(sportKey(x))}
               <span class="lead"><span class="name">${fmtDay(x.started)}</span><br><span class="foot">${x === best && runs.length > 1 ? 'Best · ' : ''}${restText(effort(x))}</span></span>
               <span class="value">${fmtDur(x.duration)}</span>${svg('right')}</button></li>`).join('')}</ul>
         </div>` : '';
       return `
       ${back}
       <input class="name-input" value="${esc(item.name)}" data-change="rename" aria-label="Route name" maxlength="60" enterkeyhint="done">
-      <div>${hero(item.distance)}<p class="muted">${estimate(item.distance)}</p></div>
+      <div>${hero(item.distance)}<p class="muted">${estimate(item.distance, sportKey(item))}</p></div>
       <div>${elevBlock(item)}</div>
-      <div class="actions"><button class="btn btn-primary" data-act="runRoute">Run this route</button></div>
+      <div class="actions"><button class="btn btn-primary" data-act="runRoute">${sportIcon(sportKey(item), 'sport inline')}${SPORTS[sportKey(item)].follow}</button></div>
       <div class="actions">
         <button class="btn" data-act="editRoute">Edit</button>
         <button class="btn" data-act="gpx">Export GPX</button>
@@ -1395,12 +1439,12 @@
     const sp = splits(item), linked = data.routes.some(x => x.id === item.routeId);
     return `
       ${back}
-      <div><h2 class="title">${fmtDay(item.started)}, ${fmtTime(item.started)}</h2>
+      <div><h2 class="title title-sport">${sportIcon(sportKey(item))}${SPORTS[sportKey(item)].Noun} · ${fmtDay(item.started)}, ${fmtTime(item.started)}</h2>
       ${item.routeName ? `<p class="muted">Followed ${esc(item.routeName)}</p>` : item.imported ? `<p class="muted">${esc(item.imported)}</p>` : ''}</div>
       ${hero(item.distance)}
       <div>
         <div class="row"><span class="muted">Time</span><span class="value">${fmtDur(item.duration)}</span></div>
-        <div class="row"><span class="muted">Average pace</span><span class="value">${fmtPace(item.duration / item.distance)}</span></div>
+        <div class="row"><span class="muted">${rateLabel(sportKey(item))}</span><span class="value">${fmtRate(item.duration / item.distance, sportKey(item))}</span></div>
         <div class="row"><span class="muted">Rests</span><span class="value">${effort(item).rests.length ? `${fmtDur(effort(item).rested / 1000)} in ${effort(item).rests.length}` : 'None'}</span></div>
         ${item.tokens ? `<div class="row"><span class="muted">Tokens</span><span class="value">${item.tokens.got === item.tokens.of ? `All ${item.tokens.of}` : `${item.tokens.got} of ${item.tokens.of}`}</span></div>` : ''}
         ${elevBlock(item)}
@@ -1413,7 +1457,7 @@
         <button class="btn" data-act="replayRun">Replay</button>
         <button class="btn" data-act="gpx">Export GPX</button>
       </div>
-      <p class="center"><button class="link" data-act="delete">Delete run</button></p>`;
+      <p class="center"><button class="link" data-act="delete">Delete ${SPORTS[sportKey(item)].noun}</button></p>`;
   }
 
   /* The panel can be pulled down to a slim bar with one line of figures, leaving the map most of the screen. */
@@ -1445,6 +1489,9 @@
     $('#mini').textContent = miniText();
     $('#view').innerHTML = { plan: viewPlan, run: viewRun, history: viewHistory }[state.tab]();
     document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', t.dataset.tab === state.tab));
+    const goSport = state.run ? sportKey(state.run) : state.sport; // the middle tab is named for what you're doing
+    $('.tab[data-tab="run"] span').textContent = SPORTS[goSport].Noun;
+    $('.tab[data-tab="run"] path').setAttribute('d', SPORTS[goSport].icon);
     const chips = $('#chips');
     chips.hidden = state.tab !== 'plan' || !plan.wps.length;
     $('[data-act="undo"]', chips).disabled = !plan.undo.length;
@@ -1513,7 +1560,7 @@
       if (r.playing) r.raf = requestAnimationFrame(replayTick); else paintReplay();
     },
     gpx: exportGpx, delete: deleteDetail,
-    runRoute() { const r = currentDetail(); state.follow = { id: r.id, name: r.name, line: r.legs.flat(), distance: r.distance }; go('run'); },
+    runRoute() { const r = currentDetail(); state.sport = sportKey(r); store.set('sport', state.sport); state.follow = { id: r.id, name: r.name, line: r.legs.flat(), distance: r.distance }; go('run'); },
     editRoute() {
       const r = currentDetail();
       plan.wps = r.wps.slice(); plan.legs = r.legs.slice(); plan.editId = r.id; plan.undo = [];
@@ -1524,7 +1571,7 @@
     /** Turn a run you just recorded into a route you can name, follow and export. */
     async runToRoute() {
       const run = currentDetail(), line = run.points.map(p => [p[0], p[1]]);
-      const route = { id: uid(), created: Date.now(), name: `${fmtDay(run.started)} run`, wps: [line[0], line.at(-1)], legs: [line], distance: run.distance, elev: run.elev || null };
+      const route = { id: uid(), sport: sportKey(run), created: Date.now(), name: `${fmtDay(run.started)} ${SPORTS[sportKey(run)].noun}`, wps: [line[0], line.at(-1)], legs: [line], distance: run.distance, elev: run.elev || null };
       await putItem('routes', route);
       await putItem('runs', { ...run, routeId: route.id, routeName: route.name }); // this run is the route's first effort
       state.seg = 'routes'; state.detail = { kind: 'routes', id: route.id };
@@ -1538,6 +1585,11 @@
     if (el.classList.contains('tab')) return go(el.dataset.tab);
     if (el.dataset.seg) { state.seg = el.dataset.seg; return render(); }
     if (el.dataset.units) { state.units = el.dataset.units; store.set('units', state.units); return render(); }
+    if (el.dataset.sport) {
+      state.sport = el.dataset.sport; store.set('sport', state.sport);
+      if (state.tab === 'run') drawRun(); // token spacing differs
+      return render();
+    }
     if (el.dataset.themeSet) { state.theme = el.dataset.themeSet; store.set('theme', state.theme); applyTheme(); return showTab(); }
     if (el.dataset.openRun) { state.seg = 'runs'; state.detail = { kind: 'runs', id: el.dataset.openRun }; return showTab(); }
     if (el.dataset.open) { state.detail = { kind: state.seg, id: el.dataset.open }; return showTab(); }

@@ -1,6 +1,6 @@
 # Waymark
 
-Plan running routes on a map and track runs with your phone's GPS. A static, installable web app (PWA): no build step, no account, no server. Routes and runs are stored in the browser you use it in.
+Plan running and cycling routes on a map and track runs and rides with your phone's GPS. A static, installable web app (PWA): no build step, no account, no server. Routes and runs are stored in the browser you use it in.
 
 ## Run it
 

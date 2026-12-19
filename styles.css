@@ -522,3 +522,10 @@ body.sheet-min.running .grab { padding-bottom: var(--safe-b); }
 .token.next svg { animation: none; }
 .token.next { scale: 1.2; animation-duration: 2s; }
 body.heading-up .mark, body.heading-up .token { transition: rotate .5s linear; }
+
+/* ---------- Run and ride ---------- */
+.seg-sport button { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; }
+.sheet svg.sport { flex: none; width: 24px; height: 24px; color: inherit; stroke-width: 1.7; }
+.item svg.sport { color: var(--fg); }
+.btn svg.inline { vertical-align: -6px; margin-right: 8px; }
+.title-sport { display: flex; align-items: center; gap: 8px; }
