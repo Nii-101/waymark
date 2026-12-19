@@ -1268,3 +1268,9 @@ body.heading-up #map { transition: none; }
 .sheet .resize-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
 @media (max-width: 350px) { .resize-row .stepper button { width: 32px; } .resize-row .btn { padding-inline: 6px; } .resize-close { width: 32px; } }
 @media (max-height: 700px) { .plan-head .hero { font-size: 44px; line-height: 44px; } .facts { margin: 2px 0 8px; } .facts b { font-size: 17px; line-height: 22px; } .plan-tools, .resize-row { margin-top: 2px; } }
+@media (max-height: 700px) {
+  .facts { margin: 0 0 6px; }
+  .facts ~ .seg-sport, .plan-next ~ .seg-sport { margin-top: 0; }
+  .plan-tools, .resize-row { min-height: 48px; margin-top: 4px; }
+  .resize-row { padding: 2px 4px; }
+}
